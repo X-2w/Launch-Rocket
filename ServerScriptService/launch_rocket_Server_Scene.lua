@@ -696,6 +696,37 @@ ensurePrompt = function(rocket)
 	end
 	return nil
 end
+-- 机库火箭的购买提示（价格写在 ObjectText）：只对机库火箭创建，发射台上的不创建
+local function ensureBuyPrompt(rocket)
+	local typeId = tonumber(rocket:GetAttribute("RocketId"))
+	local price = tonumber(rocket:GetAttribute("RocketTypePrice"))
+	if not typeId or not price or price <= 0 then return end
+	-- 挂在最低的零件上，玩家站在底座旁就能触发（大火箭几何中心太高）
+	local part = nil
+	for _, d in ipairs(rocket:GetDescendants()) do
+		if d:IsA("BasePart") and (not part or d.Position.Y < part.Position.Y) then
+			part = d
+		end
+	end
+	if not part then return end
+	if part:FindFirstChild("BuyRocketPrompt") then return end
+	local p = Instance.new("ProximityPrompt")
+	p.Name = "BuyRocketPrompt"
+	p.ActionText = "Buy"
+	local typeName = tostring(rocket:GetAttribute("RocketTypeName") or typeId)
+	-- 2026-11-30：购买提示里带上型号推力（N），方便和当前发射台火箭对比
+	local firstTier = Config.typeTiers and Config.typeTiers[typeId] and Config.typeTiers[typeId][1]
+	local thrustN = firstTier and Config.rocketThrust and Config.rocketThrust[firstTier]
+	local thrustStr = thrustN and string.format("  %.0fN", thrustN * 1e6) or ""
+	p.ObjectText = string.format("%s%s  $%d", typeName, thrustStr, price)
+	p.MaxActivationDistance = 16
+	p.RequiresLineOfSight = false
+	p.HoldDuration = 0.2
+	p.Parent = part
+	p.Triggered:Connect(function(player)
+		if M.buyRocketType then M.buyRocketType(player, typeId) end
+	end)
+end
 -- 子级查找：先精确匹配，未命中再大小写不敏感兜底（场景命名可能为 launchhall/area_1/pad_1）
 findChildCI = function(parent, name)
 	if not parent then return nil end
@@ -1150,7 +1181,7 @@ M.rescalePadRocket = function(player, profile)
 	if not curS or curS <= 0 or math.abs(curS - newS) <= 1e-4 then return end
 	local idx = padSt.padIdx or profile.launchPad
 	local top = idx and launchPadTopCenter(idx)
-	local template = templateForRocketId(typeId)
+	local template = templateForRocketId(typeId, true) or templateForRocketId(typeId)
 	if not (top and template) then return end
 	local placeRot = padRocket:GetAttribute("PlaceRot")
 	if typeof(placeRot) ~= "CFrame" then placeRot = padRocket:GetPivot().Rotation end
@@ -1176,6 +1207,8 @@ M.rescalePadRocket = function(player, profile)
 	rocket:SetAttribute("RocketState", "Idle")
 	rocket:SetAttribute("RocketPadIdx", idx)
 	rocket:SetAttribute("RocketId", typeId)
+	rocket:SetAttribute("RocketTypePrice", (Config.rocketTypePrice and Config.rocketTypePrice[typeId]) or 0)
+	rocket:SetAttribute("RocketTypeName", (Config.rocketTypeName and Config.rocketTypeName[typeId]) or tostring(typeId))
 	rocket.Parent = workspace
 	rocketOwners[rocket] = player.UserId
 	rocketStates[rocket] = {
@@ -1478,12 +1511,16 @@ fillBackgroundRockets = function()
 								pcall(function() d.Anchored = true end)
 							end
 						end
-						rk.Name = string.format("BgRocket_%d_%d", i, slot)
+						rk.Name = string.format("BgRocket_%d_%d_%s", i, slot, t.Name)
 						placeRocketOnTop(rk, top, facingRot(hangarSlotDir(i, slot)), t.Name)   -- v62：按 Stock 自身朝向 +X 朝圆心
 						rk:SetAttribute("RocketBackground", true)
 						rk:SetAttribute("RocketPadIdx", i)
 						rk:SetAttribute("RocketSlot", slot)
+						rk:SetAttribute("RocketId", slot)
+						rk:SetAttribute("RocketTypePrice", (Config.rocketTypePrice and Config.rocketTypePrice[slot]) or 0)
+						rk:SetAttribute("RocketTypeName", (Config.rocketTypeName and Config.rocketTypeName[slot]) or tostring(slot))
 						rk.Parent = workspace
+						ensureBuyPrompt(rk)
 						-- 登记为背景火箭（不可交互不可用，onBoarding 会拒绝）；slot 字段供背景查重索引使用
 						rocketStates[rk] = { state = "Background", background = true, padIdx = i, slot = slot, homePos = rk:GetPivot().Position, homeCF = rk:GetPivot() }
 					end
@@ -1516,6 +1553,28 @@ spawnHallRocketsFor = function(player)
 	end
 	-- 腾空该 Pad 上可能残留的背景火箭（该 Pad 之前无人时被背景填充过）
 	clearBackgroundRocketsOnPad(idx)
+	-- 清掉本 Pad 上的背景装饰火箭（玩家自己的火箭要占这些槽位，否则同型号会出现两枚）
+	for _, bgRk in ipairs(workspace:GetDescendants()) do
+		if bgRk:IsA("Model") and bgRk:GetAttribute("RocketBackground") == true and bgRk:GetAttribute("RocketPadIdx") == idx then
+			rocketStates[bgRk] = nil
+			pcall(function() bgRk:Destroy() end)
+		end
+	end
+	-- 重建玩家火箭：保留当前 Pad 的 Pad 火箭，销毁所有旧机库火箭/其他 Pad 残留
+	for _, stale in ipairs(workspace:GetDescendants()) do
+		if stale:IsA("Model") and stale:GetAttribute("OwnerUserId") == player.UserId
+			and stale:GetAttribute("RocketBackground") ~= true then
+			local st = rocketStates[stale]
+			local idle = (not st) or st.state == "Idle"
+			local slot = stale:GetAttribute("RocketSlot")
+			local padIdx = stale:GetAttribute("RocketPadIdx")
+			if idle and not (slot == nil and padIdx == idx) then
+				rocketOwners[stale] = nil
+				rocketStates[stale] = nil
+				pcall(function() stale:Destroy() end)
+			end
+		end
+	end
 	-- 校验场景 Pad_<idx> 存在（不存在仅警告，后续槽位查找走兜底坐标）
 	ensureLaunchPadForPlayer(player, idx)
 	-- 收集玩家已解锁火箭型号（升序；玩家展示统一 1 号模板）
@@ -1546,11 +1605,15 @@ spawnHallRocketsFor = function(player)
 	local existing = padRockets
 	-- ===== 优化项 1：instantRocketOnPad 快捷路径（原版 Core fillLaunchPad 语义） =====
 	-- 只摆 1 枚玩家火箭到发射台顶面，跳过机库循环与首枚搬运（instant 模式机库不填充，与 Core 一致）
-	-- v70（用户拍板）：**每枚火箭的槽位是固定的**（型号 → 槽位），allIds 索引即槽位号。
-	-- 机库槽位 2/3 的型号互换（用户要求）。后面搬运时“回自己槽位”就靠这个固定映射。
-	local allIds = {}
-	for _, id in ipairs(ids) do allIds[#allIds + 1] = id end
-	if #allIds >= 3 then allIds[2], allIds[3] = allIds[3], allIds[2] end
+	-- 型号 → 固定机库槽位：与背景机库一致，1→slot1、2→slot2、3→slot3、4→slot4；空槽留空
+	local FIXED_SLOT = { [1] = 1, [2] = 2, [3] = 3, [4] = 4 }
+	local ownedBySlot = {}
+	local maxType = 0
+	for id in pairs(profile.ownedRockets or {}) do
+		local slot = FIXED_SLOT[id]
+		if slot then ownedBySlot[slot] = id end
+		if id > maxType then maxType = id end
+	end
 	local padWant = nil   -- 发射台已占用哪个型号（机库填充要跳过它）
 	local padSlot = nil   -- 它的固定槽位（归位时用）
 	-- v73：非 instant 模式也要保留“当前在发射台上的那枚”，否则刷新时会在机库重建一份重复火箭
@@ -1560,6 +1623,13 @@ spawnHallRocketsFor = function(player)
 		padSlot = stC and (stC.homeSlot or stC.slot) or anyOnPad:GetAttribute("HomeSlot")
 	end
 	if Config.test and Config.test.instantRocketOnPad then
+		-- 2026-11-30（用户要求）：instant 模式固定让最高型号上台；台上不是最高就重建
+		if anyOnPad and (tonumber(anyOnPad:GetAttribute("RocketId")) or 0) ~= maxType then
+			rocketOwners[anyOnPad] = nil
+			rocketStates[anyOnPad] = nil
+			pcall(function() if anyOnPad.Parent then anyOnPad:Destroy() end end)
+			anyOnPad = nil
+		end
 		if anyOnPad then
 			-- v73：发射台已有火箭 → 保留玩家当前这枚（飞行结束/解锁刷新时不换回默认型号）
 			local stC = rocketStates[anyOnPad]
@@ -1573,23 +1643,23 @@ spawnHallRocketsFor = function(player)
 				diagWarn(string.format("[RocketDiag] instant：Pad_%d 保留发射台现有火箭（型号 %s）", idx, tostring(padWant)))
 			else
 				-- 缩放倍率变化（升级过）：按同型号重建，保留固定槽位映射
-				if not padWant then padWant = allIds[#allIds] or 1 end
-				if not padSlot then padSlot = #allIds end
+				if not padWant then padWant = (maxType ~= 0 and maxType) or 1 end
+				if not padSlot then padSlot = FIXED_SLOT[padWant] end
 				rocketOwners[anyOnPad] = nil
 				rocketStates[anyOnPad] = nil
 				pcall(function() if anyOnPad.Parent then anyOnPad:Destroy() end end)
 				anyOnPad = nil
 			end
 		else
-			-- 发射台空：默认放最后一枚（最高型号），固定槽位 = #allIds
-			padWant = allIds[#allIds] or 1
-			padSlot = #allIds
+			-- 发射台空：默认放最高型号，槽位用它的固定槽位
+			padWant = (maxType ~= 0 and maxType) or 1
+			padSlot = FIXED_SLOT[padWant]
 		end
 		local want = padWant
 		-- v74：按该型号的升级档位算缩放（升级跟随火箭）
 		local tLvI, fLvI = levelsForType(profile, want)
 		local sxI, syI, szI = visualScaleForLevels(tLvI, fLvI)
-		local template = (not anyOnPad) and want and templateForRocketId(want) or nil
+		local template = (not anyOnPad) and want and (templateForRocketId(want, true) or templateForRocketId(want)) or nil
 		local top = template and launchPadTopCenter(idx)
 		if template and top then
 			local rocket = template:Clone()
@@ -1602,16 +1672,19 @@ spawnHallRocketsFor = function(player)
 			-- v6.47：应用视觉档位缩放（三轴等比；满级=当前模型尺寸），记录倍率供升级刷新比较
 			scaleRocketVisual(rocket, sxI, syI, szI)
 			rocket:SetAttribute("VisualScale", sxI)
-			rocket.Name = string.format("LaunchRocket_%d_1", idx)
+			rocket.Name = string.format("LaunchRocket_%d_1_%s", idx, template.Name)
 			-- v6.47：缓存 key 必须绑定缩放倍率——offY 是 AABB 下沿绝对偏移，缩放后复用未缩放模板的缓存会贴地穿模
 			-- v60：rot 传 nil → placeRocketOnTop 内部用 facingCenterRot（模型 -X 朝圆心）
 			-- v74：发射台初始火箭保持它在库房槽位里的朝向（后续登机/起飞不再改变朝向）
 			local padPlaceRot = padPlacementRot(idx)
 			placeRocketOnTop(rocket, top, padPlaceRot, template.Name .. "@" .. string.format("%.4f", sxI))
 			rocket:SetAttribute("OwnerName", player.Name)
+			rocket:SetAttribute("OwnerUserId", player.UserId)
 			rocket:SetAttribute("RocketState", "Idle")
 			rocket:SetAttribute("RocketPadIdx", idx)
 			rocket:SetAttribute("RocketId", want)
+			rocket:SetAttribute("RocketTypePrice", (Config.rocketTypePrice and Config.rocketTypePrice[want]) or 0)
+			rocket:SetAttribute("RocketTypeName", (Config.rocketTypeName and Config.rocketTypeName[want]) or tostring(want))
 			rocket.Parent = workspace
 			rocketOwners[rocket] = player.UserId
 			rocketStates[rocket] = {
@@ -1635,89 +1708,99 @@ spawnHallRocketsFor = function(player)
 			diagWarn(string.format("[RocketDiag] instant 快捷路径命中：Pad_%d 玩家 %s 发射台直摆 1 枚（型号 %s），跳过机库循环/首枚搬运", idx, player.Name, tostring(want)))
 		end
 	end
-	-- 生成机库火箭：每个库位放一枚（第一枚放 1 号库位）；部署传模板 Name 复用 AABB 缓存（优化项 5）
-	local count = math.min(#allIds, 4)
-	-- v74：每枚火箭的缩放按它自己的型号升级档位算（升级跟随火箭）
-	for slot = 1, count do
-		local idAtSlot = allIds[slot]
-		if padWant and idAtSlot == padWant then
-			-- v71: this one belongs on the pad; drop any stale hangar copy
-			local rkStale = existing[slot]
-			if rkStale and rkStale.Parent then
-				rocketOwners[rkStale] = nil
-				rocketStates[rkStale] = nil
-				pcall(function() rkStale:Destroy() end)
-			end
-			continue
-		end
-		local rk = existing[slot]
-		-- v74：当前型号自己的升级档位 → 缩放
-		local tLvW, fLvW = levelsForType(profile, idAtSlot)
-		local sxW, syW, szW = visualScaleForLevels(tLvW, fLvW)
-		if rk and rk.Parent then
-			local oldS = rk:GetAttribute("VisualScale")
-			if oldS and math.abs(oldS - sxW) <= 1e-4 then
-				continue
-			end
-			-- 缩放倍率不一致（推力/燃料升级过）：销毁旧火箭，走下方重建
-			rocketOwners[rk] = nil
-			rocketStates[rk] = nil
-			pcall(function() if rk.Parent then rk:Destroy() end end)
-		end
-		local top, slotInx = slotCoord(slot)
-		local template = templateForRocketId(idAtSlot)   -- 玩家火箭统一 1 号模板
-		if template then
-			local rocket = template:Clone()
-			ensureRocketPrimary(rocket, template.Name)
-			for _, d in ipairs(rocket:GetDescendants()) do
-				if d:IsA("BasePart") then
-					pcall(function() d.Anchored = true end)
+	-- 生成机库火箭：型号固定槽位，空槽留空
+	local firstHangar, bestHangarId = nil, 0
+	for slot = 1, 4 do
+		local idAtSlot = ownedBySlot[slot]
+		if idAtSlot and idAtSlot ~= padWant then
+			local top, slotInx = slotCoord(slot)
+			local template = templateForRocketId(idAtSlot, true) or templateForRocketId(idAtSlot)
+			if template and top then
+				local tLvW, fLvW = levelsForType(profile, idAtSlot)
+				local sxW, syW, szW = visualScaleForLevels(tLvW, fLvW)
+				local rocket = template:Clone()
+				ensureRocketPrimary(rocket, template.Name)
+				for _, d in ipairs(rocket:GetDescendants()) do
+					if d:IsA("BasePart") then pcall(function() d.Anchored = true end) end
+				end
+				scaleRocketVisual(rocket, sxW, syW, szW)
+				rocket:SetAttribute("VisualScale", sxW)
+				rocket.Name = string.format("HangarRocket_%d_%d_%s", idx, slot, template.Name)
+				placeRocketOnTop(rocket, top, padPlacementRot(idx), template.Name .. "@" .. string.format("%.4f", sxW))
+				rocket:SetAttribute("OwnerUserId", player.UserId)
+				rocket:SetAttribute("OwnerName", player.Name)
+				rocket:SetAttribute("RocketSlot", slot)
+				rocket:SetAttribute("RocketState", "Idle")
+				rocket:SetAttribute("RocketPadIdx", idx)
+				rocket:SetAttribute("RocketId", idAtSlot)
+				rocket:SetAttribute("RocketTypePrice", (Config.rocketTypePrice and Config.rocketTypePrice[idAtSlot]) or 0)
+				rocket:SetAttribute("RocketTypeName", (Config.rocketTypeName and Config.rocketTypeName[idAtSlot]) or tostring(idAtSlot))
+				if hc then rocket.Parent = hc else rocket.Parent = workspace end
+				rocketOwners[rocket] = player.UserId
+				rocketStates[rocket] = {
+					state = "Idle",
+					owner = player.UserId,
+					slot = slot,
+					level = profile.level,
+					rocketId = idAtSlot,
+					padIdx = idx,
+					homePos = rocket:GetPivot().Position,
+					homeCF = rocket:GetPivot(),
+					homeSlot = slot,
+					hangarTop = top,
+					hangarCF = rocket:GetPivot(),
+					hangarTopAttr = top,
+					hangarCacheKey = template.Name .. "@" .. string.format("%.4f", sxW),
+					hangarRot = padPlacementRot(idx),
+					onPad = false,
+				}
+				rocket:SetAttribute("HomeTop", top)
+				rocket:SetAttribute("HomeSlot", slot)
+				ensurePrompt(rocket)
+				if not firstHangar or idAtSlot > bestHangarId then
+					-- 2026-11-30：自动搬运选“最新/最高型号”的那枚，不再固定第一枚
+					firstHangar = rocket
+					bestHangarId = idAtSlot
 				end
 			end
-			-- v6.47：应用视觉档位缩放（三轴等比；满级=当前模型尺寸），记录倍率供升级刷新比较
-			scaleRocketVisual(rocket, sxW, syW, szW)
-			rocket:SetAttribute("VisualScale", sxW)
-			rocket.Name = string.format("HangarRocket_%d_%d", idx, slot)
-			-- v6.47：缓存 key 必须绑定缩放倍率——offY 是 AABB 下沿绝对偏移，缩放后复用未缩放模板的缓存会贴地穿模
-			placeRocketOnTop(rocket, top, padPlacementRot(idx), template.Name .. "@" .. string.format("%.4f", sxW))
-			rocket:SetAttribute("OwnerUserId", player.UserId)
-			rocket:SetAttribute("OwnerName", player.Name)
-			rocket:SetAttribute("RocketSlot", slot)
-			rocket:SetAttribute("RocketState", "Idle")
-			rocket:SetAttribute("RocketPadIdx", idx)
-			rocket:SetAttribute("RocketId", idAtSlot)
-			if hc then rocket.Parent = hc else rocket.Parent = workspace end
-			rocketOwners[rocket] = player.UserId
-			rocketStates[rocket] = {
-				state = "Idle",
-				owner = player.UserId,
-				slot = slot,
-				level = profile.level,
-				rocketId = idAtSlot,
-				padIdx = idx,
-				homePos = rocket:GetPivot().Position,
-				homeCF = rocket:GetPivot(),
-				homeSlot = slot,
-				hangarTop = top,
-				hangarCF = rocket:GetPivot(),
-				hangarTopAttr = top,
-				hangarCacheKey = template.Name .. "@" .. string.format("%.4f", sxW),
-				hangarRot = padPlacementRot(idx),
-				onPad = false,
-			}
-			rocket:SetAttribute("HomeTop", top)
-			rocket:SetAttribute("HomeSlot", slot)
-			ensurePrompt(rocket)
 		end
 	end
-	-- 首枚自动搬运到发射台（RocketSlot==nil 视为已上 Pad；机库第一枚=slot1）
-	-- 优化项 2：startLaunchMove 已异步化（立即返回，搬运在后台），不阻塞本函数
-	if not anyOnPad then
-		local first = padRockets[1]
-		if first then
-			startLaunchMove(player, idx, first)
+	-- 2026-11-30（用户拍板）：正常玩家不做自动上台——火箭由玩家交互/登机时再搬运到发射台。
+	-- instantRocketOnPad 测试模式已在上方直接把最高型号摆到发射台，不走这里。
+	-- 异步搬运完成后再校验一次：每种型号只保留一枚（Pad 优先，否则固定机库槽位）
+	task.delay(0.8, function()
+		local padType = nil
+		for _, m in ipairs(workspace:GetDescendants()) do
+			if m:IsA("Model") and m:GetAttribute("OwnerUserId") == player.UserId and m:GetAttribute("RocketBackground") ~= true then
+				local st = rocketStates[m]
+				if st and st.onPad then padType = tonumber(m:GetAttribute("RocketId")) end
+			end
 		end
-	end
+		local kept = {}
+		for _, m in ipairs(workspace:GetDescendants()) do
+			if m:IsA("Model") and m:GetAttribute("OwnerUserId") == player.UserId and m:GetAttribute("RocketBackground") ~= true then
+				local st = rocketStates[m]
+				local type = tonumber(m:GetAttribute("RocketId"))
+				local slot = tonumber(m:GetAttribute("RocketSlot"))
+				local onPad = st and st.onPad
+				local keep = true
+				if onPad then
+					if kept[type] then keep = false else kept[type] = true end
+				else
+					if type == padType or slot ~= FIXED_SLOT[type] or kept[type] then
+						keep = false
+					else
+						kept[type] = true
+					end
+				end
+				if not keep then
+					rocketOwners[m] = nil
+					rocketStates[m] = nil
+					pcall(function() m:Destroy() end)
+				end
+			end
+		end
+	end)
 	-- v74：老档迁移——从未有过按型号升级记录时，把旧 profile 档位记到发射台型号上
 	profile.rocketUpgrades = profile.rocketUpgrades or {}
 	if next(profile.rocketUpgrades) == nil and (profile.rocketId or 1) > 1 then
@@ -2489,6 +2572,7 @@ M.findSeat = findSeat
 M.setSeatInteractable = setSeatInteractable
 M.teleportPlayerToDefault = teleportPlayerToDefault
 M.refreshHallRockets = spawnHallRocketsFor
+_G.RocketRefreshHall = spawnHallRocketsFor
 M.launchPads = launchPads
 M.launchSiteEnabled = launchSiteEnabled
 M.launchPadTopCenter = launchPadTopCenter

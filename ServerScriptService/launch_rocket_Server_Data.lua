@@ -41,6 +41,7 @@ DeboardEvent = newRemote("DeboardEvent")  -- FireServer() 取消登机/离机（
 NotifyEvent = newRemote("NotifyEvent")    -- 服务端 -> 客户端 UI 广播
 RocketVisualEvent = newRemote("RocketVisualEvent")  -- v21：服务端 -> 所有客户端，火箭本地摆位生命周期通知（start/end/theta_stop）——不再克隆替身，仅通知客户端开始/结束对真实火箭的本地平滑摆位
 AutoBoardEvent = newRemote("AutoBoardEvent")  -- AUTO 自动登机请求（客户端 -> 服务端，参数=火箭实例；复用 onBoarding 全部校验）
+HitEvent = newRemote("HitEvent")  -- 2026-11-29：客户端视觉碰撞检测上报（客户端权威位置 → 服务端只做冷却/效果）
 M.LaunchEvent = LaunchEvent
 M.BuyEvent = BuyEvent
 M.MoveEvent = MoveEvent
@@ -49,6 +50,7 @@ M.DeboardEvent = DeboardEvent
 M.NotifyEvent = NotifyEvent
 M.RocketVisualEvent = RocketVisualEvent
 M.AutoBoardEvent = AutoBoardEvent
+M.HitEvent = HitEvent
 
 -- ==================== DataStore 持久化（RocketIncrementalData） ====================
 -- 测试环境需在 Studio 打开 DataStore 开关；未启用时 dataStore=nil，自动回退内存存档
@@ -226,8 +228,36 @@ local function fuelTimeAt(id)
 	if id and Config.fuelTime8_10 then return Config.fuelTime8_10[id - 7] end
 end
 local function thrustAt(id)
+	if id and Config.rocketExtraThrust and Config.rocketExtraThrust[id] ~= nil then return Config.rocketExtraThrust[id] end
 	if id and Config.rocketThrust[id] ~= nil then return Config.rocketThrust[id] end
 	if id and Config.rocketThrust11_13 then return Config.rocketThrust11_13[id - 10] end
+end
+-- 2026-11-29：老火箭额外分支——型号的档位顺序与下一档/价格
+local function typeTiersOf(typeId)
+	return Config.typeTiers and Config.typeTiers[typeId]
+end
+local function typeOfTier(id)
+	if Config.typeTiers then
+		for t, list in pairs(Config.typeTiers) do
+			for _, v in ipairs(list) do
+				if v == id then return t end
+			end
+		end
+	end
+	if id and id >= 6 and id <= 10 then return 2 end
+	return 1
+end
+local function nextTierOf(typeId, cur)
+	local list = typeTiersOf(typeId)
+	if not list then return nil end
+	for i = 1, #list do
+		if list[i] == cur then return list[i + 1] end
+	end
+	return nil
+end
+local function rocketPriceAt(id)
+	if id and Config.rocketExtraPrice and Config.rocketExtraPrice[id] ~= nil then return Config.rocketExtraPrice[id] end
+	return priceAt(Config.rocketPrice, Config.rocketPrice11_13, id)
 end
 -- v7.6.1：合并主表与扩展表为连续价格表（燃料 1-7 + 8-10、火箭 1-10 + 11-13），供客户端上限判断与价格展示
 local function mergePriceTable(list, ext)
@@ -244,6 +274,9 @@ end
 -- v3 修复：客户端初始数据无条件推送（BuyEvent init / PlayerAdded / 在线补发 / 存档合并后均复用，保证事件绑定顺序不影响）
 -- 全局：Scene 的 PlayerAdded / 在线补发调用
 pushInit = function(player, profile)
+	-- 2026-11-29：按当前型号的档位顺序取“下一档”（老火箭额外分支 14/15，新火箭 6-10）
+	local curType = typeOfTier(profile.rocketId)
+	local nextRocketTier = nextTierOf(curType, profile.rocketId)
 	NotifyEvent:FireClient(player, {
 		type = "init",
 		money = profile.money,
@@ -255,6 +288,8 @@ pushInit = function(player, profile)
 		fuelId = profile.fuelId,
 		ownedRockets = profile.ownedRockets,
 		ownedFuels = profile.ownedFuels,
+		rocketTypePrice = Config.rocketTypePrice,
+		rocketTypeName = Config.rocketTypeName,
 			-- v75：当前世界的天空盒分段（客户端 Skybox 据此替换内置表）
 			skyboxStages = (function()
 				local W = Config.worlds and Config.worlds[Config.currentWorld or 1]
@@ -262,14 +297,32 @@ pushInit = function(player, profile)
 			end)(),
 		launchMin = Config.launchCoeffMin,
 		launchMax = Config.launchCoeffMax,
+		-- 2026-11-30：障碍改客户端本地每局生成，进服即下发地形配置
+		terrainGen = Config.terrainGen,
+		terrainScale = (Config.scaleStudsPerKm or 50),
 		-- v7.x：发射倒计时与蓄力节奏（客户端 init 读取后覆盖 CHARGE_SECONDS/CHARGE_TICKS）
 		launchCountdownSeconds = Config.launchCountdownSeconds,
 		launchChargeTicks = Config.launchChargeTicks,
 		-- v3：下一型号价格（TitleLabel 展示；已满级时字段为 nil，客户端显示"已满级"）
 		nextFuelId = profile.fuelId + 1,
-		nextRocketId = profile.rocketId + 1,
+		nextRocketId = nextRocketTier,
 		nextFuelPrice = (profile.fuelId < #Config.fuelTime) and nextPriceFor(Config.fuelPrice, Config.fuelPrice8_10, profile.fuelId) or nil,
-		nextRocketPrice = (profile.rocketId < #Config.rocketThrust) and nextPriceFor(Config.rocketPrice, Config.rocketPrice11_13, profile.rocketId) or nil,
+		nextRocketPrice = nextRocketTier and rocketPriceAt(nextRocketTier) or nil,
+		-- 2026-11-29：推荐优先新火箭（SLS）——客户端在 STS 分支档(14/15)时改推 SLS 型号/下一档
+		ownSls = (profile.ownedRockets and profile.ownedRockets[2]) or false,
+		slsTypePrice = Config.rocketTypePrice and Config.rocketTypePrice[2] or nil,
+		slsBaseThrust = Config.rocketThrust and Config.rocketThrust[6] or nil,   -- 新火箭 SLS1 推力（购买前对比展示）
+		nextSlsId = (function()
+			if not (profile.ownedRockets and profile.ownedRockets[2]) then return nil end
+			local up = profile.rocketUpgrades and profile.rocketUpgrades[2]
+			return nextTierOf(2, (up and up.thrust) or 6)
+		end)(),
+		nextSlsPrice = (function()
+			if not (profile.ownedRockets and profile.ownedRockets[2]) then return nil end
+			local up = profile.rocketUpgrades and profile.rocketUpgrades[2]
+			local nid = nextTierOf(2, (up and up.thrust) or 6)
+			return nid and rocketPriceAt(nid) or nil
+		end)(),
 		-- v6.30：商店重构（Fuel/Trust 商品项选择器）需要完整燃料价格表与最大型号（demo 世界 1-7）
 		-- v7.6：上限计入扩展表（燃料共 10 档、火箭共 13 档），价格表合并扩展档，供客户端上限判断与价格展示
 		maxFuel = #Config.fuelTime,
@@ -280,7 +333,7 @@ pushInit = function(player, profile)
 		fuelTimeCur = fuelTimeAt(profile.fuelId),
 		fuelTimeNext = (profile.fuelId < #Config.fuelTime) and fuelTimeAt(profile.fuelId + 1) or nil,
 		thrustCur = thrustAt(profile.rocketId),
-		thrustNext = (profile.rocketId < #Config.rocketThrust) and thrustAt(profile.rocketId + 1) or nil,
+		thrustNext = nextRocketTier and thrustAt(nextRocketTier) or nil,
 		-- 重生：当前重生次数 / 下一阶段需求等级 / 当前与下一阶段经验、收益倍率（面板 Process/Change 显示）
 		rebirths = profile.rebirths or 0,
 		rebirthNextLevel = Config.rebirth and Config.rebirth.requireLevel[(profile.rebirths or 0) + 1],
@@ -306,12 +359,24 @@ local function findPadRocketOf(player, profile)
 	end
 	return nil
 end
+local function typeBaseThrust(typeId)
+	local list = Config.typeTiers and Config.typeTiers[typeId]
+	if list and list[1] then return list[1] end
+	return 1
+end
 local function upgradesFor(profile, typeId)
 	profile.rocketUpgrades = profile.rocketUpgrades or {}
 	local up = profile.rocketUpgrades[typeId]
+	local base = typeBaseThrust(typeId)
 	if not up then
-		up = { thrust = 1, fuel = 1 }
+		-- 2026-11-29：新买/首次使用的型号从它自己的 1 级起步（SLS → 档 6，而不是全局档 1）；
+		-- 燃料不重置：沿用玩家当前燃料档
+		up = { thrust = base, fuel = profile.fuelId or 1 }
 		profile.rocketUpgrades[typeId] = up
+	elseif base > 1 and (up.thrust or 1) <= 1 and (up.fuel or 1) <= 1 then
+		-- 修复旧存档里被错误初始化为全局档 1 / 燃料档 1 的新型号记录
+		up.thrust = base
+		up.fuel = profile.fuelId or 1
 	end
 	return up
 end
@@ -322,6 +387,50 @@ local function syncActiveUpgrades(profile, typeId)
 	return up
 end
 M.syncActiveUpgrades = syncActiveUpgrades
+
+-- 购买火箭种类（BuyEvent buytype / 机库 ProximityPrompt 共用）
+local function buyRocketType(player, typeId)
+	local profile = getProfile(player)
+	typeId = tonumber(typeId)
+	local price = Config.rocketTypePrice and Config.rocketTypePrice[typeId]
+	local typeName = (Config.rocketTypeName and Config.rocketTypeName[typeId]) or tostring(typeId)
+	if not typeId or not price or price <= 0 then
+		NotifyEvent:FireClient(player, { type = "log", msg = "This rocket type cannot be bought." })
+		return
+	end
+	if profile.ownedRockets and profile.ownedRockets[typeId] then
+		NotifyEvent:FireClient(player, { type = "log", msg = "You already own " .. typeName .. "." })
+		return
+	end
+	if profile.money < price then
+		NotifyEvent:FireClient(player, { type = "log", msg = string.format("Need %d coins for %s.", price, typeName) })
+		return
+	end
+	profile.money -= price
+	profile.ownedRockets = profile.ownedRockets or {}
+	profile.ownedRockets[typeId] = true
+	-- 买过之后把这个型号背景机库的购买提示直接移除，避免还显示交互按钮
+	for _, m in ipairs(workspace:GetDescendants()) do
+		if m:IsA("Model") and m:GetAttribute("RocketBackground") == true and tonumber(m:GetAttribute("RocketId")) == typeId then
+			for _, d in ipairs(m:GetDescendants()) do
+				if d:IsA("ProximityPrompt") and d.Name == "BuyRocketPrompt" then d:Destroy() end
+			end
+		end
+	end
+	NotifyEvent:FireClient(player, { type = "money", money = profile.money })
+	NotifyEvent:FireClient(player, { type = "log", msg = string.format("Bought %s for %d coins.", typeName, price) })
+	pushInit(player, profile)
+	pcall(function() saveProfileToDataStore(player, profile) end)
+	local okScene, Scene = pcall(function()
+		return require(script.Parent:WaitForChild("launch_rocket_Server_Scene"))
+	end)
+	if okScene and Scene.refreshHallRockets then
+		pcall(Scene.refreshHallRockets, player)
+	elseif M.refreshHallRockets then
+		M.refreshHallRockets(player)
+	end
+end
+M.buyRocketType = buyRocketType
 
 BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 	local ok, err = pcall(function()
@@ -365,8 +474,9 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 			end
 			local typeId = (padSt and padSt.rocketId) or padRocket:GetAttribute("RocketId") or profile.rocketId
 			local up = syncActiveUpgrades(profile, typeId)
-			local nextId = (idNum and idNum > 0) and idNum or (up.thrust + 1)
-			local price = priceAt(Config.rocketPrice, Config.rocketPrice11_13, nextId)
+			-- 2026-11-29：按型号自己的档位顺序取下一档（老火箭额外分支 14/15，新火箭 6-10）
+			local nextId = (idNum and idNum > 0) and idNum or nextTierOf(typeId, up.thrust)
+			local price = nextId and rocketPriceAt(nextId) or nil
 			if price and profile.money >= price then
 				profile.money -= price
 				up.thrust = nextId
@@ -378,6 +488,8 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 				NotifyEvent:FireClient(player, { type = "log", msg = price and "Rocket: insufficient coins" or "Rocket already at max tier" })
 			end
 			pushInit(player, profile)
+		elseif kind == "buytype" then
+			buyRocketType(player, idNum)
 		elseif kind == "equipFuel" then
 			if profile.ownedFuels[idNum] then profile.fuelId = idNum end
 		elseif kind == "equipRocket" then
@@ -528,7 +640,19 @@ loadProfileFromDataStore = function(player)
 		-- 合并：仅接受默认结构已有字段（不引入第二套字段），存档值优先于默认值，不覆盖存档字段
 		for k in pairs(DATASTORE_FIELDS) do
 			if data[k] ~= nil then
-				profile[k] = data[k]
+				if k == "ownedRockets" or k == "ownedFuels" then
+					-- 并集：进服到读档完成之间买的东西不能丢
+					local merged = {}
+					for id in pairs(data[k] or {}) do merged[id] = true end
+					for id in pairs(profile[k] or {}) do merged[id] = true end
+					profile[k] = merged
+				elseif k == "money" or k == "exp" or k == "bestHeight"
+					or k == "totalFlights" or k == "totalHeight" or k == "totalCoins" or k == "totalFuelUsed"
+					or k == "rocketId" or k == "fuelId" then
+					profile[k] = math.max(tonumber(profile[k]) or 0, tonumber(data[k]) or 0)
+				else
+					profile[k] = data[k]
+				end
 			end
 		end
 		-- 兜底初始化（存档为空表时保证基础进度可用；默认拥有列表由 Config.launchSite.worldRocketIds 生成）
@@ -544,6 +668,8 @@ loadProfileFromDataStore = function(player)
 		end
 		-- 合并完成后刷新大厅展示（等级/解锁型号）与客户端初始数据
 		if M.refreshHallRockets then M.refreshHallRockets(player) end
+		local curType = typeOfTier(profile.rocketId)
+		local nextRocketTier = nextTierOf(curType, profile.rocketId)
 		NotifyEvent:FireClient(player, {
 			type = "init",
 			money = profile.money,
@@ -555,6 +681,8 @@ loadProfileFromDataStore = function(player)
 			fuelId = profile.fuelId,
 			ownedRockets = profile.ownedRockets,
 			ownedFuels = profile.ownedFuels,
+			rocketTypePrice = Config.rocketTypePrice,
+			rocketTypeName = Config.rocketTypeName,
 			-- v75：当前世界的天空盒分段（客户端 Skybox 据此替换内置表）
 			skyboxStages = (function()
 				local W = Config.worlds and Config.worlds[Config.currentWorld or 1]
@@ -562,6 +690,8 @@ loadProfileFromDataStore = function(player)
 			end)(),
 			launchMin = Config.launchCoeffMin,
 			launchMax = Config.launchCoeffMax,
+			terrainGen = Config.terrainGen,
+			terrainScale = (Config.scaleStudsPerKm or 50),
 			-- v7.x：发射倒计时与蓄力节奏（与 pushInit 保持一致）
 			launchCountdownSeconds = Config.launchCountdownSeconds,
 			launchChargeTicks = Config.launchChargeTicks,
@@ -573,14 +703,14 @@ loadProfileFromDataStore = function(player)
 			rocketPrices = mergePriceTable(Config.rocketPrice, Config.rocketPrice11_13),
 			-- v3：下一型号价格（TitleLabel 展示；已满级时字段为 nil，客户端显示上限）
 			nextFuelId = profile.fuelId + 1,
-			nextRocketId = profile.rocketId + 1,
+			nextRocketId = nextRocketTier,
 			nextFuelPrice = (profile.fuelId < #Config.fuelTime) and nextPriceFor(Config.fuelPrice, Config.fuelPrice8_10, profile.fuelId) or nil,
-			nextRocketPrice = (profile.rocketId < #Config.rocketThrust) and nextPriceFor(Config.rocketPrice, Config.rocketPrice11_13, profile.rocketId) or nil,
+			nextRocketPrice = nextRocketTier and rocketPriceAt(nextRocketTier) or nil,
 			-- v6.31：商店 Change Before/After 前后值（燃料秒数 / 推力牛数，当前型号→下一型号；nil 表示已满级不可再升级）
 			fuelTimeCur = fuelTimeAt(profile.fuelId),
 			fuelTimeNext = (profile.fuelId < #Config.fuelTime) and fuelTimeAt(profile.fuelId + 1) or nil,
 			thrustCur = thrustAt(profile.rocketId),
-			thrustNext = (profile.rocketId < #Config.rocketThrust) and thrustAt(profile.rocketId + 1) or nil,
+			thrustNext = nextRocketTier and thrustAt(nextRocketTier) or nil,
 			-- 重生字段（与 pushInit 一致：当前次数 / 下一阶段需求等级 / 经验、收益倍率）
 			rebirths = profile.rebirths or 0,
 			rebirthNextLevel = Config.rebirth and Config.rebirth.requireLevel[(profile.rebirths or 0) + 1],

@@ -13,8 +13,7 @@ local RunService = game:GetService('RunService')
 local Players = game:GetService('Players')
 local Player = Players.LocalPlayer
 
-local SPS = game.StarterPlayer.StarterPlayerScripts
-local UI = require(SPS:WaitForChild('launch_rocket_Client_UI'))
+local UI = require(script.Parent:WaitForChild('launch_rocket_Client_UI'))
 
 local launchSite = workspace:WaitForChild('LaunchSite', 30)
 local teleport = launchSite and launchSite:WaitForChild('Teleport', 30, true)

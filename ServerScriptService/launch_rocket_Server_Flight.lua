@@ -27,7 +27,7 @@ local function dwarn(...)
 end
 local M = require(script.Parent.launch_rocket_Server_Data)   -- 拿到数据模块导出表（RemoteEvent / profiles / getProfile / ...）
 local Config = require(script.Parent.launch_rocket_Config)
-local TerrainGen = require(script.Parent.launch_rocket_TerrainGen)
+local TerrainGen = require(game:GetService("ReplicatedStorage"):WaitForChild("launch_rocket_TerrainGen"))
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 -- 全局 RemoteEvent 由 Server_Data 创建：LaunchEvent / BuyEvent / MoveEvent / StopEvent / DeboardEvent / NotifyEvent / RocketVisualEvent
@@ -124,12 +124,13 @@ end
 -- 发射推力 = 火箭推力 × 等级倍率 × 发射系数(蓄力)
 -- 理论最大速度 vMax = 发射推力 × 燃料时间
 -- 本局解析高度 = 发射推力 × 燃料时间² × 曲线系数
--- 曲线系数 Config.curveCoeff 由加速指数/减速指数/减速时间系数动态推导（见 Config）
+-- 曲线参数（a/d/pa/pd/c）全部取 Config.modelCurves[模型]（见 Config）；不再有全局一套
 -- v6.15：火箭 11-13 号/燃料 8-10 号扩展表接入，修复升满级推力回退初始值。
 -- 旧实现只查主表（rocketThrust[1..10] / fuelTime[1..7]），11-13 号推力在 rocketThrust11_13、
 -- 8-10 号燃料时间在 fuelTime8_10，越界即 nil → 兜底成初始值（0.18 / 3s），
 -- 导致商店升满级后推力反而掉回初始。取值函数优先主表、缺失时映射扩展表（参考 priceAt 写法）。
 local function thrustAt(id)
+	if id and Config.rocketExtraThrust and Config.rocketExtraThrust[id] ~= nil then return Config.rocketExtraThrust[id] end
 	if id and Config.rocketThrust[id] ~= nil then
 		return Config.rocketThrust[id]
 	end
@@ -156,13 +157,13 @@ local function launchStats(profile, launchCoeff)
 	local vMax = thrust * fuelTime
 	local height
 	local GATE = Config.gateSpeed / (Config.scaleStudsPerKm or 50)   -- 分界以 studs/s 计，÷scale 回 km/s（内部 f.v 为 km/s 域）
-	-- 2026-11-12：按模型取曲线（STS / SLS），缺省回退旧全局值
-	local mc = Config.modelCurves and Config.modelCurves[modelOfRocket(profile.rocketId)]
-	local a = (mc and mc.a) or Config.accelExponent or 3
-	local d = (mc and mc.d) or Config.decelExponent or 1.2
-	local pa = (mc and mc.pa) or Config.accelHighRatio or 0.4
-	local pd = (mc and mc.pd) or Config.decelHighRatio or 0.3
-	local c = (mc and mc.c) or Config.decelTimeCoeff or 1
+	-- 2026-11-29：曲线参数只取 modelCurves（不再有全局一套）
+	local mc = (Config.modelCurves and Config.modelCurves[modelOfRocket(profile.rocketId)]) or Config.modelCurves[1]
+	local a = mc.a or 2.5
+	local d = mc.d or 0.8
+	local pa = mc.pa or 0.4
+	local pd = mc.pd or 0.25
+	local c = mc.c or 1.1
 	if vMax > GATE then
 		local kv = vMax - GATE
 		-- 高速段随余量平滑长出（与《对称减速演示V3》的 sv 同源），跨 GATE 高度连续
@@ -417,7 +418,7 @@ end
 --   Hard_*    硬障碍（飞机/陨石/建筑类）  → 命中按 Config.obstacleHardReduction[阶段] 减速
 --   Field_N   区域性磁场（透明区域 Part） → 进入区域内持续减速 N/秒（如 Field_2 = 每秒 -2）
 -- 支持单 Part 或整模型（GetBoundingBox 取包围盒），放置后立即生效、无需重载
-local OBSTACLE_HIT_CD = 0.3   -- 同玩家两次碰撞最小间隔（2026-11-13：0.8→0.3）
+local OBSTACLE_HIT_CD = 0.6   -- 同玩家两次碰撞最小间隔（2026-11-29：0.3→0.6，云墙里会被连撞 7–11 次）
 -- v6.34：物理真实速度（studs/s）低于该值视为"火箭已停止"——结束判定/收尾冻结/Field 冻结
 -- 必须等物理实际停住才允许，防止解析公式速度被障碍扣到 0 时物理仍在爬升造成"300km 就提前结算"
 local PHYS_STOP_V = 4.0
@@ -455,14 +456,24 @@ local HIT_SLOW_TIME = 1.2    -- v5.2：障碍命中后的可见减速窗口（�
 -- v7.0：穿缝奖励（用户拍板：穿过缝隙给钱）——金额 = 扣速(reduction, studs/s) × HIT_SLOW_TIME(1.2s) 折算：
 --   reduction×HIT_SLOW_TIME 即"扣速这段窗口少走的距离(studs)"，÷scaleStudsPerKm 转 km，
 --   ×coinPerDistance × 重生金币倍率，保留两位小数原样展示；撞障碍不再给补偿，仅保留减速效果。
-local function obstacleCoinReward(reduction, profile)
-	local lostKm = reduction * HIT_SLOW_TIME / (Config.scaleStudsPerKm or 100)
+local function obstacleCoinReward(reduction, profile, f)
+	-- 2026-11-30：补偿按“这一撞还会影响的剩余爬升时长”估算，不再只算 1.2s 窗口（之前几乎为 0）
+	local scale = Config.scaleStudsPerKm or 50
+	local remain = HIT_SLOW_TIME
+	if f then
+		local T = f.fuelTotalMax or 0
+		local burnLeft = math.max(0, (f.fuelTime or f.t or 0) - (f.t or 0))
+		local decel = (f.mc and f.mc.c or 1.1) * T
+		remain = burnLeft + decel * 0.5
+		if remain <= 0.1 then remain = HIT_SLOW_TIME end
+	end
+	local lostKm = (reduction or 0) / scale * remain
 	local mult = 1
 	local rb = Config.rebirth
 	if rb and rb.coinMult then
 		mult = rb.coinMult[math.min((profile and profile.rebirths or 0) + 1, #rb.coinMult)] or 1
 	end
-	return round2(lostKm * Config.coinPerDistance * (Config.obstacleCompensationPct or 0.25) * mult)
+	return round2(lostKm * Config.coinPerDistance * (Config.obstacleCompensationPct or 0.5) * mult)
 end
 --       若只扣一次，下一帧被公式覆盖视觉上"无减速"，窗口内每帧持续扣除
 -- v6.30：收尾阈值（vMax 比例）——减速段末期公式速度低于该比例视为"飞行已收尾"，
@@ -687,6 +698,7 @@ local shieldStore = {}               -- 云朵护体状态（原始 Transparency
 local OBSTACLE_BUCKET_STUDS = 200     -- 高度带分桶步长（studs）：每帧只遍历火箭所在桶的障碍，桶覆盖登记保证不漏检
 local obstacleCache = nil              -- 静态障碍快照（检测盒/类型/减速标记）
 local obstacleBuckets = nil            -- 高度带分桶索引：bucketKey -> [ob, ...]（每个障碍登记其 Y 跨度覆盖的所有桶）
+local obByInst = nil                   -- inst -> ob（客户端 HitEvent 上报后按实例查缓存）
 local cloudTouchedBoxes = {}           -- 已绑定 Touched 云朵的检测盒缓存（inst -> {center,size}，v6.55c 复用）
 local userCloudBoxes = {}              -- 无 Hitbox 用户云朵的检测盒缓存（inst -> {center,size}，v6.55c 复用）
 -- v46：障碍类型判定（数据驱动）——生成名 Gen_<模板名>_<序号> 精确取模板名查 Config.obstacleTypes；
@@ -715,6 +727,7 @@ local function buildObstacleCache()
 	collectObstacles(folder, obInsts)
 	local cache = {}
 	local buckets = {}
+	local obMap = {}
 	-- 分桶覆盖登记：障碍按中心 Y ± size.Y/2 覆盖的所有桶登记，火箭所在桶必包含其 Y 跨度内全部障碍，无漏检
 	local function addToBuckets(o, cy, sy)
 		local b0 = math.floor((cy - sy * 0.5) / OBSTACLE_BUCKET_STUDS)
@@ -747,12 +760,15 @@ local function buildObstacleCache()
 			active = true,
 		}
 		cache[#cache + 1] = o
+		obMap[inst] = o
 		for _, bx in ipairs(boxes) do
 			addToBuckets(o, bx.center.Y, bx.size.Y)
 		end
 	end
-	return cache, buckets
+	return cache, buckets, obMap
 end
+-- 2026-11-30：障碍改客户端每局本地生成，服务端不再刷地形（保留名空实现避免旧调用）
+M.refreshObstacleMap = function() return false end
 -- 火箭识别：遍历飞行状态表，命中对象（Part）属于某飞行中火箭 f.rocket 或该玩家角色
 -- （玩家角色已 Weld 到火箭随动，故角色 Part 撞云同样算火箭命中）
 local function findFlyerByHit(hit)
@@ -878,6 +894,19 @@ end
 local function cloudReduction(f)
 	return rawObstacleReduction(f)
 end
+-- 埋点：按阶段统计撞击（1..5 阶段 × 硬/软），供发射表比对
+local function bumpHit(f, stageIdx, soft)
+	f.runHits = (f.runHits or 0) + 1
+	local by = f.runHitsByStage
+	if not by then by = { 0, 0, 0, 0, 0 }; f.runHitsByStage = by end
+	local i = math.clamp(stageIdx or 1, 1, 5)
+	by[i] = (by[i] or 0) + 1
+	if soft then
+		f.runSoftHits = (f.runSoftHits or 0) + 1
+	else
+		f.runHardHits = (f.runHardHits or 0) + 1
+	end
+end
 -- 云朵命中（Touched 链路）：冷却 → 减速分支 → Notify → 护体
 local function cloudHit(f, player, cloudModel)
 	if f.t - f.lastHit <= OBSTACLE_HIT_CD then return end
@@ -886,9 +915,7 @@ local function cloudHit(f, player, cloudModel)
 	if shieldSt and shieldSt.protecting then return end
 	f.lastHit = f.t
 	local stageIdx = stageForHeight(f.height)
-	local reduction = cloudReduction(f)   -- studs/s 绝对扣速（cWicoo 表值 × random），见函数注释
-	-- v5.3：记录命中时刻公式速度，供窗口内平滑恢复
-	f.hitSlowBaseV = f.v
+	bumpHit(f, stageIdx, true)
 	f.v = math.max(0, f.v - reduction / (Config.scaleStudsPerKm or 100))
 	-- v6.40：加速度已改理论公式（不掺碰撞），命中处无需再重置窗口历史/差分前值——
 	-- 撞击只扣 f.v（速度 HUD 减速），加速度曲线由公式给出，不受碰撞影响。
@@ -943,6 +970,7 @@ local function applyAabbHit(player, f, inst, isSoft, applyShield)
 	if shieldSt and shieldSt.protecting then return end
 	f.lastHit = f.t
 	local stageIdx = stageForHeight(f.height)
+	bumpHit(f, stageIdx, isSoft == true)
 	local reduction = cloudReduction(f)   -- studs/s 绝对扣速（cWicoo 表值 × random），见函数注释
 	-- v5.3：记录命中时刻公式速度，供窗口内平滑恢复（不再每帧重复扣减）
 	f.hitSlowBaseV = f.v
@@ -975,10 +1003,10 @@ local function applyAabbHit(player, f, inst, isSoft, applyShield)
 		end
 	end
 	if DEBUG_HIT then
-		warn(string.format("[RocketIncremental][HIT] AABB 命中 %s stage=%d reduction=%.2f v=%.2f rocketPos=(%.1f,%.1f,%.1f)", inst.Name, stageIdx, reduction, f.v, (f._dbgRocketPos and f._dbgRocketPos.X or 0), (f._dbgRocketPos and f._dbgRocketPos.Y or 0), (f._dbgRocketPos and f._dbgRocketPos.Z or 0)))
+		warn(string.format("[RocketIncremental][HIT] AABB 命中 %s stage=%d reduction=%.2f v=%.2f rocketPos=(%.1f,%.1f,%.1f)", inst and inst.Name or "local", stageIdx, reduction, f.v, (f._dbgRocketPos and f._dbgRocketPos.X or 0), (f._dbgRocketPos and f._dbgRocketPos.Y or 0), (f._dbgRocketPos and f._dbgRocketPos.Z or 0)))
 	end
 	-- v5.4：reduction 单位 studs/s，换算成与 HUD speedMs 同口径的 m/s（×1000/scaleStudsPerKm）后推送
-	M.NotifyEvent:FireClient(player, { type = "hit", soft = isSoft, cloud = string.find(inst.Name, "Cloud", 1, true) ~= nil, reduction = reduction, reductionMs = round2(reduction * 1000 / (Config.scaleStudsPerKm or 100)) })
+	M.NotifyEvent:FireClient(player, { type = "hit", soft = isSoft, hp = true, cloud = inst ~= nil and string.find(inst.Name, "Cloud", 1, true) ~= nil, reduction = reduction, reductionMs = round2(reduction * 1000 / (Config.scaleStudsPerKm or 100)) })
 	-- v9.31：补偿按理论扣速折算（rawObstacleReduction）——限幅只影响实际扣速，
 	-- 若用限幅后 reduction，低速撞障碍补偿会被压到 0（v9.31 修复前实测 +0.00）
 	local comp = obstacleCoinReward(rawObstacleReduction(f), M.getProfile(player))
@@ -1002,45 +1030,58 @@ end
 -- 不扣速、不计撞击分离次数、不触发云朵护体；共享 OBSTACLE_HIT_CD 冷却防连撞。
 local function applyFueltankHit(player, f, ob)
 	local inst = ob and ob.inst
-	if f.t - f.lastHit <= OBSTACLE_HIT_CD then return end
-	f.lastHit = f.t
+	-- 2026-11-30：罐子不再共享撞击冷却（旧逻辑撞完 0.6s 内吃罐会被吞：罐子消失了但没加燃料/没补速）
+	if f.t - (f.lastTankHit or -1) <= 0.25 then return end
+	f.lastTankHit = f.t
+	f.runTanks = (f.runTanks or 0) + 1
 	local stageIdx = stageForHeight(f.height)
+	local tankBy = f.runTanksByStage
+	if not tankBy then tankBy = { 0, 0, 0, 0, 0 }; f.runTanksByStage = tankBy end
+	tankBy[math.clamp(stageIdx or 1, 1, 5)] = (tankBy[math.clamp(stageIdx or 1, 1, 5)] or 0) + 1
 	-- 2026-11-13：每罐 = 本局燃料时间的 12%，最低 1s
 	local fuelMax0 = f.fuelTotalMax or f.fuelTime or 0
-	local bonus = math.max(fuelMax0 * (Config.fueltankFuelBonusPct or 0.12), Config.fueltankFuelBonusMin or 1.0)
-	-- v41（用户拍板）：不管当前是什么状态，吃到燃料就**补到“还有燃料”并继续走加速段曲线**。
-	-- 旧实现直接 f.fuelTime += bonus：如果命中时 f.t 已经超过 fuelTime（燃料早就烧完），
-	-- 加完仍然 t >= fuelTime → 阶段不切回 accel、剩余燃料算出来是 0，表现就是“UI 和飞行都没变化”。
-	-- 现在以“剩余燃料”为基准补齐，并且剩余量封顶在本局初始燃料时间（进度条不会超满）。
+	-- 2026-11-30：罐子效果按当前模块衰减（一级 12%、二级 8%、三级 5%），压制后期罐子叠加
+	local tankPct = (Config.fueltankFuelBonusPctByStage and Config.fueltankFuelBonusPctByStage[f.stageIdx or 1]) or Config.fueltankFuelBonusPct or 0.12
+	local bonus = math.max(fuelMax0 * tankPct, Config.fueltankFuelBonusMin or 1.0)
+	-- 以“剩余燃料”为基准补齐（命中时燃料已烧完也能生效），剩余量封顶在本局初始燃料时间。
+	-- 2026-11-29：阶段不再回退——见下方“不打断当前阶段”。
 	local fuelMax = f.fuelTotalMax or f.fuelTime or 0
 	local remainOld = math.max(0, (f.fuelTime or 0) - f.t)
 	local remainNew = math.min(remainOld + bonus, fuelMax)
-	local gained = remainNew - remainOld
 	f.fuelTime = f.t + remainNew
-	-- 四段模式：燃料时间快照同步（T = 加速段总时长），加速段 = t0（低速幂段）+ tauHa（高速直线段），
-	-- 增量加在 tauHa 上，保证剩余时间内一直按加速曲线推进
+	-- 四段模式：燃料时间快照同步（T = 加速段总时长）
+	-- 2026-11-29 修复：只延长加速截止时间，不再改 tauHa。
+	-- 旧实现 tauHa += gained 会把加速高速段常值加速度 kv/tauHa 越吃越弱，吃罐后反而几乎不加速。
 	if f.quadP then
 		f.quadP.T = f.fuelTime
-		f.quadP.tauHa = (f.quadP.tauHa or 0) + gained
 	end
-	-- 有燃料了 → 无论之前在加速还是减速，一律回到加速段（走燃料时期的 a(v) 曲线）
+	-- 吃罐 = 只加燃料时间：把燃烧截止时间往后推。曲线参数（a(v)、t0/tauHa、减速时长）
+	-- 全部用本局初始燃料时长计算，不因吃罐改变。
+	-- 若燃料已烧完（减速段），按旧规则重新点火：沿同一条加速曲线从当前速度继续，
+	-- 截止后再次按同一条减速曲线下降。
 	if remainNew > 0 then
+		-- 2026-11-30：吃罐后 2.5s 内半径目标钉在外圈——罐子把速度补到临界值（400）就该看到外扩，
+		-- 即使该型号 vMax<400（补速被 vMax 限制）也保持这段外扩表现。
+		f._radiusHoldUntil = f.t + ((Config.radius and Config.radius.transSeconds) or 2.5)
 		f.phase = "accel"
-		f._switchT = 0
 		f.zeroForced = false
+		f._switchT = 0
 		f.fallT = 0
 		f.fallVel = 0
-		-- 2026-11-13（与 HTML 一致）：速度低于 400 studs/s（8 km/s）补到 400；高于目标只加时间，不再提速。
-		local vCap = math.max(f.vMax or 0.6, 0.1)
-		local vTarget = math.min(Config.fueltankRefillSpeedKmS or 8, vCap)
-		-- 2026-11-13：高于目标只加时间，不再加钱/加速
+		f.zeroSpeedTimer = 0   -- 2026-11-30：最后时刻吃罐取消结束计时，不让它强制结算
+		f._endHoldUntil = f.t + 1.0   -- 并 1s 内禁止结束，给补速/外扩留出表现时间
+		-- 恢复原有燃料罐规则：速度低于 400 studs/s（8 km/s）时补到 400；高于目标只加时间。
+		-- 吃罐补到临界速度（400 studs/s = 8km/s）：不再用 vMax 封顶，超过顶速的部分在加速分支平滑回落
+		local vTarget = Config.fueltankRefillSpeedKmS or 8
 		if f.v < vTarget then
 			f.v = vTarget
+			-- 补速是瞬时台阶，清掉 HUD 加速度的 0.25s 差分历史，避免显示层冲出一个假的正加速度
+			f._accHist = nil
 		end
 	end
 	M.NotifyEvent:FireClient(player, {
 		type = "fueltank",
-		amount = gained,
+		amount = remainNew - remainOld,
 		fuelTime = f.fuelTime,
 		fuelTotal = fuelMax,   -- 分母恒为本局初始燃料时间（用户要求：不能超出最开始的上限）
 		fuelLeft = remainNew,
@@ -1090,6 +1131,8 @@ local function applySoftHit(player, f, ob)
 	local shieldSt = shieldStore[inst]
 	if shieldSt and shieldSt.protecting then return end
 	f.lastHit = f.t   -- 冷却由分派表统一判定，这里只记账
+	local stageIdx = stageForHeight(f.height)
+	bumpHit(f, stageIdx, true)
 	-- v54（用户拍板）：云**正常扣速度**——与 cloudHit 同款扣速逻辑
 	local reduction = cloudReduction(f)   -- studs/s 绝对扣速（cWicoo 表值 × random），见函数注释
 	f.hitSlowBaseV = f.v
@@ -1144,6 +1187,20 @@ local OBSTACLE_KINDS = {
 		end,
 	},
 }
+-- 2026-11-30：障碍地形改客户端本地生成后，命中由客户端上报「类型」。
+-- 服务端不再持有障碍实例，只按类型走同一套效果（冷却/护体/扣速/吃罐）。
+if M.HitEvent then
+	M.HitEvent.OnServerEvent:Connect(function(player, kind)
+		local profile = M.profiles and M.profiles[player]
+		local f = profile and profile.flying
+		if not f or not f.clientDrive or f.testMode then return end
+		if tostring(kind) == "fuel" then
+			applyFueltankHit(player, f, { kind = "fuel", active = true })
+		else
+			applyAabbHit(player, f, nil, false, false)
+		end
+	end)
+end
 -- ==================== vSep：多级撞击分离 ==================== 
 -- 规则（用户定案）：所有撞击正常扣速；每模块（Stage1/2/3）只能抗 STAGE_MAX_HITS=2 次撞击，
 -- 第 2 次撞击后该模块分离脱落（慢飘下落、落地删除、不再参与障碍检测），检测盒切换为下一模块；
@@ -1425,8 +1482,8 @@ detachCurrentStage = function(f, player)
 		vx = inheritV.X, vy = inheritV.Y, vz = inheritV.Z,
 		-- 加速度参数：直接用**减速段**的速度/加速度曲线（四段模式取减速两段的分段参数）
 		scale = Config.scaleStudsPerKm or 100,
-		decelExp = Config.decelExponent or 1.2,
-		decelCoeff = Config.decelTimeCoeff or 1,
+		decelExp = (f.mc and f.mc.d) or 0.8,
+		decelCoeff = (f.mc and f.mc.c) or 1.1,
 		fuelTime = f.fuelTime or 3,
 		vFuelEnd = f.vFuelEnd or f.vMax or 0,
 		gate = qp and qp.GATE or nil,
@@ -1445,8 +1502,8 @@ detachCurrentStage = function(f, player)
 				rocket = f.rocket,
 				vx = inheritV.X, vy = inheritV.Y, vz = inheritV.Z,
 				scale = Config.scaleStudsPerKm or 100,
-				decelExp = Config.decelExponent or 1.2,
-				decelCoeff = Config.decelTimeCoeff or 1,
+				decelExp = (f.mc and f.mc.d) or 0.8,
+				decelCoeff = (f.mc and f.mc.c) or 1.1,
 				fuelTime = f.fuelTime or 3,
 				vFuelEnd = f.vFuelEnd or f.vMax or 0,
 				gate = qp and qp.GATE or nil,
@@ -1459,8 +1516,36 @@ detachCurrentStage = function(f, player)
 		end)
 	end
 	-- 5) 切换当前模块：检测体下帧用剩余模块重算（清圆柱缓存），撞击计数清零
+	-- 2026-11-30：分级燃料（折中）——分离后新模块获得自己的一段燃料预算（总预算拆分+分离奖励）
+	do
+		local fsCfg = Config.fuelStages
+		if fsCfg then
+			local shares = fsCfg.sharesByModel and fsCfg.sharesByModel[f.modelId or 1]
+			local share = shares and shares[idx + 1]
+			local T = f.fuelTotalMax or f.fuelTime or 0
+			if share and T > 0 then
+				-- 2026-11-30（用户要求）：分离必加燃料——本局燃料时间×该级占比 + 分离奖励，上限燃料条满(T)
+				local add = T * share + (fsCfg.separateBonus or 0)
+				local curRemain = math.max(0, (f.fuelTime or 0) - f.t)
+				local newRemain = math.min(T, curRemain + add)
+				if newRemain > curRemain + 0.01 then
+					-- 2026-11-30（用户拍板）：分离只加燃料时间，不抢速度、不改相位、不触发外扩
+					f.fuelTime = f.t + newRemain
+					if f.quadP then f.quadP.T = f.fuelTime end
+					-- 但“有新燃料”必须能烧：燃料烧完进入减速/下坠后分离，要恢复燃烧段（不补速度到临界）
+					f.phase = "accel"
+					f.zeroForced = false
+					f.fallT = 0
+					f.fallVel = 0
+					f._accHist = nil
+				end
+			end
+		end
+	end
 	f.stageIdx = idx + 1
 	f.stageHits = 0
+	-- 2026-11-30：分离后 1s 内禁止结束（最后一刻撞击分离不生效的修复）
+	f._endHoldUntil = (f.t or 0) + 1.0
 	f._cylR = nil
 	f._cylOffY = nil
 	f._cylH = nil
@@ -1567,14 +1652,14 @@ local function rebirthCoinMult(profile)
 	return rb.coinMult[idx] or 1
 end
 -- 飞行收尾（finally 语义）：无论结算成功与否都执行——恢复角色、火箭归位、Prompt 恢复、清 boardedRocket
-local function cleanupFlight(player, profile, rocket)
+local function cleanupFlight(player, profile, rocket, skipHome)
 	pcall(function() player.ReplicationFocus = nil end)   -- vN：飞行收尾恢复复制焦点（回角色/默认）
 	disengageRocketPhysics(rocket)   -- v3.3：拆除飞行 Weld（含角色焊点）并恢复火箭锚定/碰撞，随后归位
 	removeRocketTrail(rocket)        -- v6.9：飞行结束移除尾迹（RocketTrail + Attachment）
 	profile.flying = nil
 	callScene("restoreCharacter", player)
 	callScene("setSeatInteractable", rocket, true)   -- v3 修复：飞行收尾恢复模板座椅属性（禁用状态/透明/碰撞）
-	if rocket then
+	if rocket and not skipHome then
 		if stateOf(rocket) then
 			callScene("resetRocketToHome", rocket)   -- Resetting → 延迟归位 Idle，同时恢复交互提示
 		elseif not callScene("resetRocketToHome", rocket) then
@@ -1584,6 +1669,7 @@ local function cleanupFlight(player, profile, rocket)
 	profile.boardedRocket = nil
 end
 local function endFlight(player, profile, finalHeight)
+	local runF = profile.flying
 	local rocket = (profile.flying and profile.flying.rocket) or profile.boardedRocket
 	local coin, exp, leveled = 0, 0, false
 	local _endTest = profile.flying and profile.flying.testMode
@@ -1639,14 +1725,40 @@ local function endFlight(player, profile, finalHeight)
 		warn("[RocketIncremental] endFlight 结算异常（已强制执行飞行收尾）: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "服务端结算异常，已强制收尾: " .. tostring(err) })
 	end
-	-- 先收尾再发 settle：profile.flying 尽早清空，客户端结算后立刻重开不会被“上一次飞行未结束”拒绝
-	pcall(function() cleanupFlight(player, profile, rocket) end)
-	if rocket then
-		pcall(function() M.RocketVisualEvent:FireAllClients({ kind = "end", rocket = rocket }) end)
+	-- 2026-11-29：先停推进（火箭保持未锚定，交给重力自由坠落 endFallSeconds 秒），结算立即广播；
+	-- 收尾（拆焊/归位）与传送延后，让玩家看到“正常坠落”后再被传送。
+	profile.flying = nil
+	-- 2026-11-29：坠落用**曲线最后时刻的减速度**（不是重力）：
+	-- _lastDecelAccelMs（m/s²）× scale / 1000 → studs/s²，与结束判定里的 aStud 同口径
+	local fallAccel = 10
+	-- 2026-11-30：直接按你的四段速度曲线求最后一刻减速度（解析值，不依赖帧采样）：
+	-- 减速慢飘段 a(v) = (d/tauL)·GATE^(1/d)·v^(1-1/d)，v→0 时发散，取收尾参考速度 vMax×3%。
+	do
+		local f0 = runF
+		if f0 then
+			local mc = f0.mc or { d = 0.8, c = 1.1 }
+			local dExp, cCoef = mc.d or 0.8, mc.c or 1.1
+			local vMax0 = f0.vMax or 0
+			local vRef = math.max(vMax0 * 0.03, 0.01)
+			local aKm = 0
+			if f0.quad and f0.quadP then
+				local P = f0.quadP
+				aKm = (dExp / math.max(P.tauL or 1e-6, 1e-6)) * (P.GATE ^ (1 / dExp)) * (vRef ^ (1 - 1 / dExp))
+			else
+				local T0 = f0.fuelTotalMax or f0.fuelTime or 1
+				aKm = (dExp / (T0 * cCoef)) * ((f0.vFuelEnd or 0) ^ (1 / dExp)) * (vRef ^ (1 - 1 / dExp))
+			end
+			fallAccel = math.max(aKm * (Config.scaleStudsPerKm or 50), 10)
+		end
 	end
+	-- 2026-11-30（用户拍板）：坠落已在飞行阶段沿曲线走完（负速度下落），结算后立即收尾/传送，不再单独坠落驱动
+	local fallSeconds = 0
+	-- （坠落驱动已移除：负速度段在飞行循环里沿曲线完成，结算即传送）
 	-- v3 修复：settle 广播移到 pcall 外强制发送，结算计算异常客户端也能恢复 UI/相机/货币显示，不再卡在飞行态
 	M.NotifyEvent:FireClient(player, {
 		type = "settle",
+		fallSeconds = fallSeconds,
+		fallAccelStuds = fallAccel,   -- 2026-11-30：客户端用同一加速度本地驱动坠落，保持与飞行期间连续
 		height = finalHeight,
 		coin = coin,
 		exp = exp,
@@ -1657,10 +1769,61 @@ local function endFlight(player, profile, finalHeight)
 		bestHeight = profile.bestHeight,
 		leveled = leveled,
 	})
-	M.NotifyEvent:FireClient(player, { type = "log", msg = string.format("结算 height=%s coin=%.2f exp=%.2f 总额=%.2f", fmtHeight(finalHeight), coin, exp, profile.money) })
+	-- 2026-11-29：不再向客户端推送任何结算文本（用户要求飞行结束不出现结算字）
+	-- 埋点：每局关键指标 + 是否符合设计（按当前阶段目标高与期望撞击粗判）
+	if runF and not runF.testMode then
+		local stageIdx, st = stageForHeight(finalHeight)
+		local expectedHits = ({ 2, 4, 7, 12, 14 })[stageIdx] or 0
+		local target = (st and st.height) or 0
+		local hits = runF.runHits or 0
+		local tanks = runF.runTanks or 0
+		local secs = os.clock() - (runF.runStart or os.clock())
+		local model = (runF.modelId == 2) and "SLS" or "STS"
+		local okH = target <= 0 or math.abs(finalHeight - target) <= math.max(1, target * 0.12)
+		local okHit = math.abs(hits - expectedHits) <= math.max(2, expectedHits * 0.5)
+		local scale = Config.scaleStudsPerKm or 50
+		local byStage = runF.runHitsByStage or {}
+		local stageStr = string.format("%d/%d/%d/%d/%d", byStage[1] or 0, byStage[2] or 0, byStage[3] or 0, byStage[4] or 0, byStage[5] or 0)
+		local speedMax = math.floor((runF.runSpeedMax or 0) * scale + 0.5)
+		local speedAvg = (runF.runSpeedN or 0) > 0 and math.floor((runF.runSpeedSum or 0) / runF.runSpeedN * scale + 0.5) or 0
+		local line = string.format("[RUN] %s coeff=%.2f h=%.2f/%.0f hits=%d/%d (stage %s soft=%d hard=%d) tanks=%d vMax=%d vAvg=%d time=%.1f %s",
+			model, runF.runLaunchCoeff or 1, finalHeight, target, hits, expectedHits, stageStr,
+			runF.runSoftHits or 0, runF.runHardHits or 0, tanks, speedMax, speedAvg, secs, (okH and okHit) and "PASS" or "REVIEW")
+		print(line)
+		local entry = {
+			runId = tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999)),
+			at = os.time(),
+			model = model, coeff = runF.runLaunchCoeff, height = finalHeight, target = target,
+			hits = hits, expectedHits = expectedHits, tanks = tanks, time = secs, pass = (okH and okHit),
+			rocketId = profile.rocketId, fuelId = profile.fuelId, level = profile.level, rebirths = profile.rebirths,
+			stageHits = runF.runHitsByStage, hardHits = runF.runHardHits or 0, softHits = runF.runSoftHits or 0,
+			tanksByStage = runF.runTanksByStage,
+			peakHeight = runF.runPeakKm, speedMax = speedMax, speedAvg = speedAvg,
+			vMaxKm = runF.vMax, fuelTime = runF.fuelTime, stageReached = stageIdx,
+			placeVersion = game.PlaceVersion,
+		}
+		_G.__RunLog = _G.__RunLog or {}
+		table.insert(_G.__RunLog, entry)
+		-- 持久埋点：独立 DataStore，按玩家 key 追加，每局 runId 唯一；清档/重进不影响
+		pcall(function()
+			local store = game:GetService("DataStoreService"):GetDataStore("RocketRunLog_v1")
+			store:UpdateAsync("u" .. tostring(player.UserId), function(old)
+				local list = (type(old) == "table") and old or {}
+				list[#list + 1] = entry
+				while #list > 300 do table.remove(list, 1) end
+				return list
+			end)
+		end)
+	end
 	-- 升级后刷新大厅展示（等级；新解锁型号由购买事件刷新）
 	-- v6.18：refreshHallRockets 加 pcall——此处抛错曾导致 cleanupFlight/teleportPlayerToDefault
 	-- 全部不执行，表现为"火箭悬停高空消失 + 玩家从高空坠落"（收尾链路被首个异常截断）
+	-- 坠落结束后再收尾 + 传送（期间客户端相机仍跟随火箭坠落）
+	task.delay(fallSeconds, function()
+	pcall(function() cleanupFlight(player, profile, rocket, true) end)
+	if rocket then
+		pcall(function() M.RocketVisualEvent:FireAllClients({ kind = "end", rocket = rocket }) end)
+	end
 	pcall(function()
 		if M.refreshHallRockets then M.refreshHallRockets(player) end
 	end)
@@ -1682,6 +1845,20 @@ local function endFlight(player, profile, finalHeight)
 				M.teleportPlayerToDefault(player, rocket)
 			end
 		end)  -- v3：默认就近重生（起飞点旁边）
+	-- 2026-11-30：玩家传送/镜头切回角色后再把火箭归位——避免镜头还跟着坠落火箭时，
+	-- 火箭先瞬移回发射台导致镜头猛跳。
+	task.delay(0.3, function()
+		pcall(function()
+			if rocket and rocket.Parent then
+				if stateOf(rocket) then
+					callScene("resetRocketToHome", rocket)
+				elseif not callScene("resetRocketToHome", rocket) then
+					callScene("setRocketPromptEnabled", rocket, true)
+				end
+			end
+		end)
+	end)
+	-- 2026-11-30：障碍地形改客户端每局本地生成（每人一套），服务端不再重生成/刷新
 	-- v6.18 双保险：若角色在飞行结束瞬间正处于销毁（hrp 不可用、传送被跳过），
 	-- 新角色生成时由 ensureLaunchSiteSpawn 的 CharacterAdded 绑定自动传送到 Pad 重生点；
 	-- 此处再挂一次性兜底，确保即使该绑定异常也有第二通道（幂等：传送后即断连）
@@ -1727,6 +1904,7 @@ local function endFlight(player, profile, finalHeight)
 			end
 		end)
 	end
+	end)   -- task.delay(fallSeconds)
 end
 -- ==================== 2026-11-13 测试模式：原始地形模板 + 指定密度 ====================
 -- 不做自定义模型：复用 Config.terrainGen 的原始 bands/模板，按密度重算每带数量；
@@ -1896,18 +2074,23 @@ local function startFlight(player, launchCoeff)
 			Config.testRun.heightKm or 100, _testObsTotal, _testTankTotal, _testSeed))
 	end
 	local thrust, fuelTime, vMax, height = launchStats(profile, launchCoeff)
+	-- 2026-11-29：实际积分按**模型曲线**（Config.modelCurves）走，与 launchStats 的解析高度同源
+	local mc = (Config.modelCurves and Config.modelCurves[modelOfRocket(profile.rocketId)]) or Config.modelCurves[1]
+	local curA = mc.a or 2.5
+	local curD = mc.d or 0.8
+	local curC = mc.c or 1.1
 	-- 加速段占总高度权重（由指数/减速时间系数解析积分得出）
-	local accelWeight = (1 / (Config.accelExponent + 1))
-		/ (1 / (Config.accelExponent + 1) + Config.decelTimeCoeff / (Config.decelExponent + 1))
+	local accelWeight = (1 / (curA + 1))
+		/ (1 / (curA + 1) + curC / (curD + 1))
 	-- B方案：对称分段减速四段派生参数（vMax>GATE 时 f.quad=true；否则走旧两段）
 	local quad = vMax * (Config.scaleStudsPerKm or 50) > Config.gateSpeed   -- 分界以 studs/s 计（200studs/s=4km/s）
 	local quadP = nil
 	if quad then
-		local pa = Config.accelHighRatio
-		local pd = Config.decelHighRatio
-		local c = Config.decelTimeCoeff or 1
-		local a = Config.accelExponent or 3
-		local d = Config.decelExponent or 1.2
+		local pa = mc.pa or 0.4
+		local pd = mc.pd or 0.25
+		local c = curC
+		local a = curA
+		local d = curD
 		local GATE = Config.gateSpeed / (Config.scaleStudsPerKm or 50)   -- studs/s→km/s
 		local kv = vMax - GATE
 		-- v4.1：与 launchStats 同源的 sv 平滑（余量 0~2 km/s 内高速段从 0 长出）
@@ -1967,6 +2150,7 @@ local function startFlight(player, launchCoeff)
 		accelWeight = accelWeight,
 		quad = quad,          -- B方案：四段模式（vMax>GATE）
 		quadP = quadP,        -- B方案：四段派生参数（quad=false 时 nil）
+		mc = mc,              -- 2026-11-29：本局模型曲线（加速/减速指数）
 		lastHit = 0,
 		testMode = _test,
 		testHits = 0,
@@ -1991,6 +2175,14 @@ local function startFlight(player, launchCoeff)
 		modelId = modelOfRocket(profile.rocketId),   -- 2026-11-12：当前飞行模型（曲线/血条用）
 		stages = collectStages(curRocket),   -- v38：动态段列表（按 StageN 编号排序，适配任意段数）
 		stageHits = 0,          -- vSep：当前模块已承受撞击次数
+		runHits = 0,           -- 埋点：本局撞击次数
+		runTanks = 0,          -- 埋点：本局吃到燃料罐次数
+		runHitsByStage = { 0, 0, 0, 0, 0 },  -- 埋点：各阶段撞击次数（阶段1..5）
+		runSoftHits = 0,       -- 埋点：软碰撞（云）次数
+		runHardHits = 0,       -- 埋点：硬障碍次数
+		runTanksByStage = { 0, 0, 0, 0, 0 }, -- 埋点：各阶段吃罐次数
+		runStart = os.clock(), -- 埋点：本局开始时间
+		runLaunchCoeff = launchCoeff, -- 埋点：发射蓄力倍率
 		-- vSep：分离段下落由模块级 fallingStages 独立心跳驱动（不随飞行结束停摆）
 		rot = rot,          -- 起飞朝向：保留模板原始旋转（v9 回滚摆位驱动后仅历史兼容，推进帧不再引用）
 		-- v3.4：不再使用 lastRocketPos——速度差分起点改取物理实际位置 pv.Position（闭环纠偏：
@@ -2090,15 +2282,18 @@ local function startFlight(player, launchCoeff)
 			scale = (Config.scaleStudsPerKm or 100),
 			-- v27：本地公式模拟参数——客户端拿到后按解析公式本地连续计算轨迹（不依赖逐帧广播
 			-- 阶梯值摆位），服务端广播降级为低频对时快照；障碍窗口经 RocketSlowActive 切换跟随
+			-- 2026-11-30：障碍改客户端本地生成，随 start 下发地形配置
+			terrainGen = Config.terrainGen,
+			terrainScale = (Config.scaleStudsPerKm or 50),
 			fuelTime = fv.fuelTime,
 			heightTotal = fv.heightTotal,
 			accelWeight = fv.accelWeight,
-			accelExponent = Config.accelExponent,
-			decelExponent = Config.decelExponent,
-			decelTimeCoeff = Config.decelTimeCoeff,
+			accelExponent = curA,
+			decelExponent = curD,
+			decelTimeCoeff = curC,
 			gateSpeed = Config.gateSpeed / (Config.scaleStudsPerKm or 50),   -- 广播 km/s 域值（客户端复刻同源公式）
-			accelHighRatio = Config.accelHighRatio,
-			decelHighRatio = Config.decelHighRatio,
+			accelHighRatio = mc.pa or 0.4,
+			decelHighRatio = mc.pd or 0.25,
 			holdSpeedDeg = Config.holdSpeedDeg,
 			tapStepDeg = Config.tapStepDeg,
 			tapSpeedDeg = 120,   -- 与推进循环 TAP_SPEED_DEG 常量一致（客户端复刻单击斜坡）
@@ -2154,26 +2349,33 @@ RunService.Heartbeat:Connect(function(dt)
 					f.testTime = (f.testTime or 0) + dt
 					f._accelKm = 0
 					f.phase = "accel"
-				elseif f.zeroForced then
+				elseif f.zeroForced and f.phase ~= "decel" then
 					f.v = 0
 				elseif f.phase == "accel" then
 					local aKm = accelFromV(f, f.v)
 					-- 起步保底：幂函数曲线起点平缓（t→0 时 a→0），离散积分首帧 v=0→a=0 会死区；
 					-- 第一帧理论速度 vFirst 对应平均加速度 vFirst/dt，v<vFirst 时用该保底起步，贴合原曲线
 					local vFirst = 0
+					local baseT = f.fuelTotalMax or f.fuelTime
 					if f.quad and f.quadP then
 						local P = f.quadP
 						vFirst = P.GATE * (dt / math.max(P.t0, 1e-6)) ^ P.a
 					else
-						vFirst = f.vMax * (dt / math.max(f.fuelTime, 1e-6)) ^ (Config.accelExponent or 3)
+						vFirst = f.vMax * (dt / math.max(baseT, 1e-6)) ^ ((f.mc and f.mc.a) or 2.5)
 					end
 					if f.v < vFirst then
 						aKm = math.max(aKm, vFirst / math.max(dt, 1e-4))
 					end
 					-- v4.1：sv 平滑后 kv 极小时高速段加速度会很大，钳到 vMax 防单帧过冲
-					f.v = math.min(f.vMax or math.huge, math.max(0, f.v + aKm * dt))
+					-- 2026-11-30：罐子补速可能超过本型号顶速（补到 400），超过部分平滑回落到 vMax，不瞬切
+					if (f.v or 0) > (f.vMax or math.huge) + 1e-6 then
+						f.v = math.max(f.vMax or 0, f.v - 2.5 * dt)
+					else
+						f.v = math.min(f.vMax or math.huge, math.max(0, f.v + aKm * dt))
+					end
 					f.height = math.max(0, f.height + f.v * dt)
 					f._accelKm = aKm
+					f._lastAccelMs = aKm * 1000   -- 2026-11-30：记录最后一刻加速度（m/s²），坠落用
 					if f.quad and f.quadP then
 						if f.t >= f.quadP.T then
 							f.phase = "decel"
@@ -2187,9 +2389,19 @@ RunService.Heartbeat:Connect(function(dt)
 					end
 				else
 					local aKm = accelFromV(f, f.v)
-					f.v = math.max(0, f.v + aKm * dt)
+					-- 2026-11-30（用户拍板）：减速段不再夹在 0——速度转负后继续沿曲线下坠，飞行状态保持到传送
+					f.v = f.v + aKm * dt
 					f.height = math.max(0, f.height + f.v * dt)
 					f._accelKm = aKm
+					if math.abs(aKm) > 1e-9 then f._lastAccelMs = aKm * 1000 end
+				end
+				-- 埋点：速度/峰值高度采样（km/s，结算时换算成 studs/s）
+				if not f.testMode then
+					local vNow = f.v or 0
+					if vNow > (f.runSpeedMax or 0) then f.runSpeedMax = vNow end
+					f.runSpeedSum = (f.runSpeedSum or 0) + vNow
+					f.runSpeedN = (f.runSpeedN or 0) + 1
+					if (f.height or 0) > (f.runPeakKm or 0) then f.runPeakKm = f.height end
 				end
 								-- v11：四段曲线分段标记（进入每段打印一次：飞行秒数 t 与当前速度 v）
 				local segNow
@@ -2320,19 +2532,22 @@ RunService.Heartbeat:Connect(function(dt)
 				--       接近临界收得越缓），即"中间平滑点与速度关联"。
 				-- v35：动态半径按燃料状态分离：燃料期间 v>GATE 才扩圈（临界后开始转移）；
 				--       无燃料期间提前收圈（v 回落到 GATE+lead 即开始收，v=GATE 时已收完，慢飘段全程在内圈）
-				local gateV = (f.quadP and f.quadP.GATE) or ((Config.gateSpeed or 200) / (Config.scaleStudsPerKm or 50))
-				local baseR = f.radiusBase or f.radius or 1
+				-- 2026-11-30：外扩阈值保持 400 studs/s（=曲线分界）。旧比较用严格的 >，
+				-- 吃罐补速恰好到 400 时不会触发（等于不算）；改为 >=，并叠加吃罐后的 2.5s 外扩保持。
 				local rcCfg = Config.radius or {}
+				local gateV = (rcCfg.expandSpeedStuds or 400) / (Config.scaleStudsPerKm or 50)
+				local baseR = f.radiusBase or f.radius or 1
 				local farR = baseR * (rcCfg.farMult or 3)
 				local leadV = rcCfg.leadV or 1.0
+				local holdBoost = f._radiusHoldUntil and f.t < f._radiusHoldUntil
 				local targetR = farR
 				if f.phase == "accel" then
-					-- 燃料期间：临界速度之后才开始扩圈；临界以下保持内圈
-					targetR = ((f.v or 0) > gateV) and farR or baseR
+					-- 燃料期间：达到/超过临界速度，或刚吃到罐子 → 外扩
+					targetR = (((f.v or 0) >= gateV - 1e-6) or holdBoost) and farR or baseR
 				else
 					-- v44（用户拍板）：收圈也改成**一次定目标**——只要 v 跌破 GATE+lead 就把目标钉在内圈，
 					-- 不再按速度连续映射（那会让目标每帧变 → 转移被打断 → 末尾 dRdt 突变，倾角“突然回正”）
-					targetR = ((f.v or 0) < gateV + leadV) and baseR or farR
+					targetR = (((f.v or 0) < gateV + leadV) and not holdBoost) and baseR or farR
 				end
 				-- v44：扩圈 / 收圈**同一套**定长梯形转移——倾角形状完全一致
 				-- （慢慢倾斜 → 中段保持 → 逐渐回正），只是目标方向不同。
@@ -2422,7 +2637,7 @@ RunService.Heartbeat:Connect(function(dt)
 						-- 最后一刻理论减速加速度累积下落速度（m/s² ×scaleStudsPerKm/1000 = stud/s²），
 						-- 上限 -80 stud/s；延续值过小给 10 stud/s² 保底保下落感。
 						-- v7.0：fallT 由结束判定单点累计，此处只读防双倍下落
-						local aStud = math.max((f._lastDecelAccelMs or 0) * (Config.scaleStudsPerKm or 100) / 1000, 10)
+						local aStud = math.max(math.abs(f._lastAccelMs or 0) * (Config.scaleStudsPerKm or 50) / 1000, 10)
 						-- v32：倒计时/收尾窗口内仍保留公转——玩家左右输入时按圆周切线绕行，直到传送归位
 						wantV = Vector3.new(
 							-math.sin(f.angle or 0) * (omegaCmd * radius) + radVX,
@@ -2672,8 +2887,13 @@ RunService.Heartbeat:Connect(function(dt)
 				-- 首帧 buildObstacleCache 量取全部检测盒，之后每帧仅纯数学 AABB 遍历（消除每帧
 				-- collectObstacles + FindFirstChild/GetBoundingBox 引擎调用，卡顿根因修复）
 				local obstacleFolder = workspace:FindFirstChild("GeneratedObstacles")
-				if obstacleFolder then
-					if not obstacleCache then obstacleCache, obstacleBuckets = buildObstacleCache() end
+				-- 2026-11-29：客户端权威横移时，几何命中改由客户端视觉位置上报（HitEvent），
+				-- 服务端不再用复制延迟的旧位置二次判定（旧逻辑导致漏判/幽灵撞击/延迟命中）。
+				if obstacleFolder and (not f.clientDrive or f.testMode) then
+					if not obstacleCache then
+						local c0, b0, m0 = buildObstacleCache()
+						obstacleCache, obstacleBuckets, obByInst = c0, b0, m0
+					end
 					if obstacleCache and obstacleBuckets then
 						-- v6.55b：高度带粗筛——只遍历火箭所在分桶的障碍（桶覆盖登记保证不漏检）
 						-- v40：多盒模式遍历所有盒所在桶（去重），圆柱回退用基准中心桶
@@ -2822,25 +3042,22 @@ RunService.Heartbeat:Connect(function(dt)
 				-- 燃料用完（phase=="decel"）：恢复原时间判断——速度≤0 且物理停持续
 				--   Config.flightEndDelay 秒即结算；加速度沿用新方案（_lastDecelAccelMs 按 scaleStudsPerKm 换算 stud/s²，保底 10），
 				--   下坠驱动/加速度显示与物理下坠路径一致。
-				if f.v <= 0 and (f._physVelSm or 0) <= PHYS_STOP_V then
+				-- 2026-11-30：最后一刻吃罐/分离触发后 1s 内不允许结束（让效果真正发生），
+				-- 否则零速计时一到就直接结算，罐子/分离看起来“完全没效果”。
+				-- 2026-11-30（用户拍板）：不再等“物理停住”。减速曲线会延伸出负速度（火箭沿曲线下坠），
+				-- 连续负速度超过 flightEndDelay 秒即结束传送；在这之前都算飞行阶段（UI/天空盒不变）。
+				if f._endHoldUntil and f.t < f._endHoldUntil then
+					f.fallT = 0
+				elseif (f.v or 0) < 0 then
 					f.fallT = (f.fallT or 0) + dt
-					local aStud = math.max((f._lastDecelAccelMs or 0) * (Config.scaleStudsPerKm or 100) / 1000, 10)   -- 减速慢飘期加速度（stud/s²）
-					f.fallVel = aStud * f.fallT
-					if f.phase == "accel" then
-						if f.fallVel > (Config.criticalFallSpeed or 80) then
-							endFlight(player, profile, f.height)
-							return
-						end
-					else
-						if f.fallT >= (Config.flightEndDelay or 1.5) then
-							endFlight(player, profile, f.height)
-							return
-						end
+					if f.fallT >= (Config.flightEndDelay or 1.5) then
+						endFlight(player, profile, f.height)
+						return
 					end
 				else
 					f.fallT = 0
 					f.fallVel = 0
-					f.zeroSpeedTimer = 0   -- 兼容遗留引用（物理驱动块/accelMs 判定），不再驱动结束
+					f.zeroSpeedTimer = 0   -- 兼容遗留引用，不再驱动结束
 				end
 				if not profile.flying then return end
 				-- 同步 3D（v28 物理驱动版）：真实火箭由 AssemblyLinearVelocity 差商驱动向公式点靠拢，
@@ -3153,10 +3370,11 @@ M.disengageRocketPhysics = disengageRocketPhysics
 M.primeObstacleCache = function()
 	local folder = workspace:FindFirstChild("GeneratedObstacles")
 	if not folder then return false end
-	local cache, buckets = buildObstacleCache()
+	local cache, buckets, obMap = buildObstacleCache()
 	if cache then
 		obstacleCache = cache
 		obstacleBuckets = buckets
+		obByInst = obMap
 		return true
 	end
 	return false
@@ -3171,6 +3389,10 @@ end
 --                      a_dec=−(d/(fuelTime·coeff))·vFuelEnd^(1/d)·v^(1-1/d)
 -- 单位：km/s²（f.v 单位 km/s，dt 秒）。
 accelFromV = function(f, vCur)
+	-- 2026-11-29 修复：曲线的时间尺度必须用“本局初始燃料时间”(fuelTotalMax)，
+	-- f.fuelTime 是截止时刻（吃罐后会变成 t+剩余，越吃越大）。旧实现拿它当持续时间，
+	-- 导致吃罐后加速度≈0、减速时间随 t 膨胀（实测 67s 还在慢飘）。
+	local baseT = f.fuelTotalMax or f.fuelTime or 3
 	if f.phase == "accel" then
 		if f.quad and f.quadP then
 			local P = f.quadP
@@ -3183,27 +3405,27 @@ accelFromV = function(f, vCur)
 				return P.kv / P.tauHa
 			end
 		else
-			local aExp = Config.accelExponent or 3
+			local aExp = (f.mc and f.mc.a) or 2.5
 			local vEff = math.max(vCur, 1e-6)
-			return (aExp / f.fuelTime) * (f.vMax ^ (1 / aExp)) * (vEff ^ (1 - 1 / aExp))
+			return (aExp / baseT) * (f.vMax ^ (1 / aExp)) * (vEff ^ (1 - 1 / aExp))
 		end
 	else
+		-- 2026-11-30（用户拍板）：减速曲线延伸到负速度——速度转负后继续沿同一条曲线加速下坠，
+		-- 不再在 v=0 夹住。加速度公式用 |v|，方向保持向下。
+		-- v=0 时用参考速度 0.01km/s 起算，否则 a=0 → 永远不下坠也不结束（当前这局的卡死根因）。
+		local vAbs = math.max(math.abs(vCur or 0), 0.01)
 		if f.quad and f.quadP then
 			local P = f.quadP
-			if vCur <= 0 then return 0 end
-			-- 2026-11-13：与 HTML 一致，按当前速度选段（v > GATE 走高速减速律）
-			if vCur > P.GATE then
+			if vAbs > P.GATE then
 				if not P.tauHd or P.tauHd < 1e-6 then return 0 end
 				return -P.kv / P.tauHd
 			else
-				return -(P.d / P.tauL) * (P.GATE ^ (1 / P.d)) * (vCur ^ (1 - 1 / P.d))
+				return -(P.d / P.tauL) * (P.GATE ^ (1 / P.d)) * (vAbs ^ (1 - 1 / P.d))
 			end
 		else
-			local dExp = Config.decelExponent or 1.2
-			if vCur <= 0 then return 0 end
-			local vEff = math.max(vCur, 1e-6)
-			local coeff = Config.decelTimeCoeff or 1
-			return -(dExp / (f.fuelTime * coeff)) * ((f.vFuelEnd or 0) ^ (1 / dExp)) * (vEff ^ (1 - 1 / dExp))
+			local dExp = (f.mc and f.mc.d) or 0.8
+			local coeff = (f.mc and f.mc.c) or 1.1
+			return -(dExp / (baseT * coeff)) * ((f.vFuelEnd or 0) ^ (1 / dExp)) * (vAbs ^ (1 - 1 / dExp))
 		end
 	end
 end

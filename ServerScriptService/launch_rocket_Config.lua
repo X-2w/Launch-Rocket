@@ -14,9 +14,23 @@ Config.worldIndex = 1
 -- ==================== 火箭 1-10 ====================
 -- 推力：内部单位；价格：金币（型号1 初始免费）
 Config.rocketThrust = {0.100, 0.190, 0.3063, 0.400, 0.4712, 0.520, 0.6134, 0.800, 0.9084, 1.7610}
-Config.rocketPrice  = {0,     2,     12,     40,    100,    150,   170,    380,   470,    900}
+Config.rocketPrice  = {0,     200,   1200,   4000,  10000,  15000,  17000,  38000,  47000,  90000}
 -- 2026-11-12 世界1 单线 10 档：STS1-5 = 1-5，SLS1-5 = 6-10；第 6 档换模型
 Config.rocketModelByThrust = {1, 1, 1, 1, 1, 2, 2, 2, 2, 2}
+-- 2026-11-29 老火箭（STS）额外分支：STS6 = 0.55（略高于 SLS1 的 0.52）、STS7 = 0.66（略高于 SLS2 的 0.613）。
+-- 老火箭升到第 7 档就封顶；新火箭（SLS）还能升到 SLS5（1.761），几级之后反超。价格与 SLS1/SLS2 一致（玩家付差不多钱选路线）。
+Config.rocketExtraThrust = { [14] = 0.55, [15] = 0.66 }
+Config.rocketExtraPrice  = { [14] = 15000, [15] = 17000 }
+Config.rocketModelByThrust[14] = 1
+Config.rocketModelByThrust[15] = 1
+-- 每型号的推力档顺序：型号1（STS）1-5 + 14/15；型号2（SLS）6-10
+Config.typeTiers = {
+	[1] = { 1, 2, 3, 4, 5, 14, 15 },
+	[2] = { 6, 7, 8, 9, 10 },
+}
+-- 火箭种类（模型）价格/名称：靠近其他玩家的机库火箭时购买用；1 号默认拥有
+Config.rocketTypePrice = { [1]=0, [2]=15000, [3]=8000, [4]=25000 }  -- 2026-11-30：SLS 型号价 = 与 SLS1 升级同档（15000），不再用旧的 2500
+Config.rocketTypeName  = { [1]="STS", [2]="SLS", [3]="Starship", [4]="Saturn" }
 -- 每模型飞行曲线（launchStats 读取；键 = 模型号）
 Config.modelCurves = {
 	[1] = { a = 2.5, d = 0.80, pa = 0.40, pd = 0.25, c = 1.10 },  -- STS
@@ -24,15 +38,15 @@ Config.modelCurves = {
 }
 -- 世界2+ 预留（demo 不启用）
 Config.rocketThrust11_13 = {2.78, 3.33, 4.0}
-Config.rocketPrice11_13  = {712,  1201, 2353}
+Config.rocketPrice11_13  = {71200,  120100, 235300}
 
 -- ==================== 燃料 1-7 ====================
 -- 时间：基准秒；价格：金币（型号1 初始免费）
 Config.fuelTime = {6,   8,   9,   10,   11,   11.8, 12.6}
-Config.fuelPrice = {0,   6,   70,  190, 420, 520, 1500}
+Config.fuelPrice = {0,   600,   7000,  19000, 42000, 52000, 150000}
 -- 世界2+ 预留：游戏数据表 8/9/10 行未填燃烧时间/燃料价格，以下为旧预留值，待用户补齐后复核
 Config.fuelTime8_10 = {12.6, 12.6, 12.6}
-Config.fuelPrice8_10 = {0, 1605, 2600}
+Config.fuelPrice8_10 = {0, 160500, 260000}
 
 -- v7.8：每秒燃料消耗率（kg/s）——信息牌"累计燃料消耗（吨）"换算用：
 --   累计吨数 = 累计飞行秒数 × 本值 / 1000。只作统计展示，不影响飞行物理。
@@ -61,28 +75,18 @@ Config.stages = {
 }
 
 -- ==================== 飞行公式系数 ====================
--- 指数/时间系数来自游戏数据表；换世界只改这三个值，曲线系数自动重算
-Config.accelExponent   = 3   -- 加速指数（游戏数据表）
-Config.decelExponent   = 1.2    -- 减速指数（游戏数据表）
-Config.decelTimeCoeff  = 1.0    -- 减速时间系数（减速段时长 = 燃料时间 × 该值）
+-- 2026-11-29：加速/减速指数、时间系数、高速段占比全部按模型走（Config.modelCurves），
+-- 不再保留全局一套，避免两套参数混淆。
 Config.hudBridgeTime   = 0.3    -- v6.45：HUD 加速度衔接桥接时长（s）——加速段末→减速段初理论导数不连续，
 --   切点后该时长内从加速末值平滑过渡到减速理论值，消除 +1000→-400 硬跳（仅显示层）
--- 高度曲线系数 = 1/(加速指数+1) + 减速时间系数/(减速指数+1)
--- （发射模拟表理论距离公式；本世界 1/3.25 + 1/3.4 ≈ 0.60）
-Config.curveCoeff = 1 / (Config.accelExponent + 1) + Config.decelTimeCoeff / (Config.decelExponent + 1)
-Config.launchCoeffMin  = 1    -- 蓄力下限
+Config.launchCoeffMin  = 0.8    -- 蓄力下限
 -- v6.30：修改稿"满5秒提供1.5倍率"——蓄力上限改为 1.5（broost 长按蓄力满 5 秒达满；服务端 clamp 上限同步放宽）
 Config.launchCoeffMax  = 1.2    -- 蓄力上限（长按蓄力满 5 秒提供 1.5 倍率）
 
 -- ==================== B方案：对称分段减速（速度域四段） ====================
--- 仅在 vMax > GATE 时启用（vMax = thrust×fuelTime，km/s）；否则自动退化为旧两段。
--- 参数与《对称减速演示.html》同源：
---   GATE = 分界速度（studs/s；÷scaleStudsPerKm=km/s，默认 200studs/s=4km/s）；pa = 加速段中 v≥GATE 的时间占比（加速低速段 t0=(1-pa)×T）；
---   pd = 减速段中 v≥GATE 的时间占比（减速高速段 τh_d=pd×Tdec，慢飘段 τL=(1-pd)×Tdec）。
--- 指数 a/d 与减速时间系数 c 沿用上方 accelExponent/decelExponent/decelTimeCoeff，不重复新增。
-Config.gateSpeed      = 400  -- GATE 分界速度（studs/s；÷scaleStudsPerKm=km/s，200studs/s=4km/s）
-Config.accelHighRatio = 0.4  -- pa：加速段中 v≥GATE 的时间占比（τh_a = pa×fuelTime；游戏数据表 b5e8f9）
-Config.decelHighRatio = 0.3  -- pd：减速段中 v≥GATE 的时间占比（τh_d = pd×Tdec）
+-- 参数与《对称减速演示.html》同源；a/d/pa/pd/c 均取 Config.modelCurves[模型]。
+--   GATE = 分界速度（studs/s；÷scaleStudsPerKm=km/s）；pa/pd = 加速/减速段中 v≥GATE 的时间占比。
+Config.gateSpeed      = 400  -- GATE 分界速度（studs/s；÷scaleStudsPerKm=km/s）
 
 -- ==================== 飞行动态半径（v39：外圈倍率可调，内半径保持发射台到圆心距离） ====================
 -- Server_Flight 动态半径（超速扩圈/回落收圈）参数全部由本块驱动，脚本内不再定义固定半径常量：
@@ -96,6 +100,7 @@ Config.radius = {
 	leadV     = 1.0,   -- 减速段提前收圈速度提前量（km/s，v35 同值）
 	transK    = 0.3,   -- 保留兼容（v43 起外扩改按 transSeconds 定长转移，不再用这个系数）
 	transSeconds = 2.5, -- v43：外扩转移时长（秒）——固定时长 + 梯形速度曲线，倾角全程可见（见 Flight 的 trapEase）
+	expandSpeedStuds = 400,  -- 2026-11-29：半径外扩阈值（studs/s，200=4km/s；与 gateSpeed 400 解耦，恢复中低档扩圈）
 	transMaxV = 240,   -- 过渡期径向纠偏速度上限（studs/s，原 200 略保守）
 }
 
@@ -132,14 +137,14 @@ Config.cameraShake = {
 	maxRoll = 1.4,          -- 最大滚转（度）
 	decay = 0.55,           -- trauma 每秒衰减
 	launchTrauma = 0.72,    -- 自己起飞瞬间的基础震动强度（再乘火箭缩放倍率 1.0~1.35）
-	hitTrauma = 0.62,       -- 撞击强度（乘平方后位移约 0.26 studs）
-	turbTrauma = 0.4,       -- v56：单次撞云强度下调（0.6→0.4），弱起步、连撞叠加
+	hitTrauma = 0,       -- 撞击强度
+	turbTrauma = 0,      -- 撞云强度
 	flightBaseline = 0.16,  -- 飞行中的持续微震（不会完全静下来）
-	turbulence = {          -- 撞云颠簸专项
-		pushInit = 0.8,      -- v56：单次撞云横向平移初始强度下调（0.8，连撞叠加上限 2.4）
-		pushMax  = 2.4,      -- 连撞叠加上限
-		pushDur  = 1.0,      -- v54：颠簸持续时长（秒），连撞刷新倒计时
-		rollOff  = true,     -- v54：颠簸期间关闭镜头滚转（倾斜只跟玩家左右输入）
+	turbulence = {          -- 撞云颠簸专项（用户要求：撞击不能改变相机位置，横向平移全部置 0）
+		pushInit = 0,        -- 撞云横向平移初始强度（0 = 关）
+		pushMax  = 0,        -- 连撞叠加上限（0 = 关）
+		pushDur  = 1.0,      -- 颠簸持续时长（秒），连撞刷新倒计时
+		rollOff  = true,     -- 颠簸期间关闭镜头滚转
 	},
 }
 
@@ -147,7 +152,7 @@ Config.cameraShake = {
 -- 经服务端 init 广播下发客户端（参照 launchCoeff* 的下发方式），默认值保持原行为：
 -- 倒计时 5→1 秒、长按蓄力每 0.05s 涨 1%、100 tick 蓄满 5 秒
 Config.launchCountdownSeconds = 5    -- 发射倒计时秒数（点火倒计时 5→1，同时决定蓄满时长；与倒计时音效 5 个数字对齐）
-Config.launchChargeTicks = 100       -- 蓄力点击次数/tick 数（每次涨幅 = 1/tick，tick 间隔 = 倒计时/tick，5s/100=0.05s）
+Config.launchChargeTicks = 20       -- 蓄力点击次数/tick 数（每次涨幅 = 1/tick，tick 间隔 = 倒计时/tick，5s/100=0.05s）
 
 -- ==================== 障碍（世界1·手动放置） ====================
 -- 碰撞减速系数（飞书"阶段与障碍表" cWicoo，studs/s 绝对扣速；旧值 0.26/0.46/0.85/1.28/1.67 已作废）：
@@ -160,25 +165,32 @@ Config.launchChargeTicks = 100       -- 蓄力点击次数/tick 数（每次涨�
 Config.stageMaxHits = 5
 -- 2026-11-12：按模型分血量，撞击耗尽才掉级（不再按燃料节点自动分离）
 Config.stageMaxHitsByModel = {
-	[1] = { 2, 2 },        -- STS：2 级可撞（最后一级不分离）
-	[2] = { 3, 2, 1 },     -- SLS：3 级可撞
+	[1] = { 3, 3 },        -- STS：2 级可撞（最后一级不分离）—— 2026-11-29 由 2/2 提到 3/3
+	[2] = { 4, 3, 2 },     -- SLS：3 级可撞 —— 由 3/2/1 提到 4/3/2
 }
 -- vFueltank：燃料罐障碍（Fueltank）命中后给火箭增加燃料时间（秒），数值与对应障碍阶段扣速值一致（与 obstacleHardReduction 同表）
 Config.fueltankFuelBonus = {1, 1, 1, 1, 1}
 -- 2026-11-13：罐 = 燃料时间的 12% 且最低 1s，补到 400 studs/s（8 km/s），高于目标只加时间
 Config.fueltankFuelBonusPct = 0.12
+-- 2026-11-30 分级燃料（折中）：分离后新的一级有自己的一段燃料预算；罐子效果按级衰减
+Config.fueltankFuelBonusPctByStage = { 0.12, 0.08, 0.05 }
+Config.fuelStages = {
+	sharesByModel = { [1] = { 0.6, 0.4 }, [2] = { 0.5, 0.3, 0.2 } },
+	separateBonus = 1.5,   -- 分离后新级额外燃料时间（秒）
+}
 Config.fueltankFuelBonusMin = 1.0   -- 每罐至少 1 秒
 Config.fueltankRefillSpeedKmS = 8    -- 补到 400 studs/s（默认 50 studs/km = 8 km/s）
+-- 2026-11-29：燃料罐规则恢复为原来的（每罐 12%/最少1s、8秒重生、无每局总上限）；只保留“位置前移”。
 Config.fueltankRespawnTime = 8    -- vFueltank4：燃料罐命中后隐藏重生秒数（重生后重新参与碰撞检测）
 Config.obstacleHardReduction = {10, 15, 20, 25, 30}         -- 旧绝对扣速，保留作兼容；新代码走下方百分比
 -- 2026-11-13 最终撞击模型：当前速度 × 15% × 剩余级数系数（STS 0.60/0.80/1.00；SLS 0.40/0.60/0.80/1.00），夹 3%–15%
-Config.obstacleSlowPct = 0.15
+Config.obstacleSlowPct = 0.12   -- 2026-11-29：15% → 12%（实测撞击次数超表 2 倍，降低单次减速）
 Config.obstacleSlowCutByRemaining = { [4] = 0.40, [3] = 0.25, [2] = 0.10, [1] = 0.0 }  -- 旧表，仅兼容
 -- 2026-11-13 最终减伤：按模型分系数（与 HTML 一致）
 -- STS 剩余 3/2/1 级：0.60/0.80/1.00；SLS 剩余 4/3/2/1 级：0.40/0.60/0.80/1.00
 Config.obstacleSlowFactorByModel = {
-	[1] = { [3] = 0.60, [2] = 0.80, [1] = 1.00 },
-	[2] = { [4] = 0.40, [3] = 0.60, [2] = 0.80, [1] = 1.00 },
+	[1] = { [3] = 0.50, [2] = 0.70, [1] = 0.85 },
+	[2] = { [4] = 0.35, [3] = 0.50, [2] = 0.70, [1] = 0.85 },
 }
 Config.obstacleSlowClamp = { min = 0.03, max = 0.15 }
 -- 2026-11-13：补速目标 400 studs/s = 8 km/s（Config.fueltankRefillSpeedKmS = 8）
@@ -202,26 +214,26 @@ Config.terrainGen = {
 	{ yMin = 2, yMax = 5, template = "Obstacles.Ballons", weight = 5, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 5, yMax = 8, template = "Obstacles.Cloud", weight = 7, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 5, yMax = 8, template = "Obstacles.Ballons", weight = 5, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 8, yMax = 10, template = "Obstacles.Cloud", weight = 5, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 8, yMax = 10, template = "Obstacles.Ballons", weight = 3, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 10, yMax = 13, template = "Obstacles.Cloud", weight = 7, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 10, yMax = 13, template = "Obstacles.Ballons", weight = 4, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 13, yMax = 16, template = "Obstacles.Cloud", weight = 6, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 13, yMax = 16, template = "Obstacles.Ballons", weight = 4, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 16, yMax = 20, template = "Obstacles.Cloud", weight = 7, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 16, yMax = 20, template = "Obstacles.Ballons", weight = 5, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 20, yMax = 22, template = "Obstacles.Cloud", weight = 3, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 20, yMax = 22, template = "Obstacles.Plane", weight = 3, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 22, yMax = 26, template = "Obstacles.Cloud", weight = 6, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 22, yMax = 26, template = "Obstacles.Plane", weight = 6, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 26, yMax = 30, template = "Obstacles.Cloud", weight = 6, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 26, yMax = 30, template = "Obstacles.Plane", weight = 6, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 30, yMax = 36, template = "Obstacles.Cloud", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 30, yMax = 36, template = "Obstacles.Plane", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 36, yMax = 42, template = "Obstacles.Cloud", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 36, yMax = 42, template = "Obstacles.Plane", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 42, yMax = 48, template = "Obstacles.Cloud", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 42, yMax = 48, template = "Obstacles.Plane", weight = 9, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 8, yMax = 10, template = "Obstacles.Cloud", weight = 3, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 8, yMax = 10, template = "Obstacles.Ballons", weight = 2, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 10, yMax = 13, template = "Obstacles.Cloud", weight = 4, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 10, yMax = 13, template = "Obstacles.Ballons", weight = 2, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 13, yMax = 16, template = "Obstacles.Cloud", weight = 3, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 13, yMax = 16, template = "Obstacles.Ballons", weight = 2, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 16, yMax = 20, template = "Obstacles.Cloud", weight = 4, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 16, yMax = 20, template = "Obstacles.Ballons", weight = 3, kMin = 0.8, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 20, yMax = 22, template = "Obstacles.Cloud", weight = 2, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 20, yMax = 22, template = "Obstacles.Plane", weight = 2, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 22, yMax = 26, template = "Obstacles.Cloud", weight = 5, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 22, yMax = 26, template = "Obstacles.Plane", weight = 5, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 26, yMax = 30, template = "Obstacles.Cloud", weight = 5, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 26, yMax = 30, template = "Obstacles.Plane", weight = 5, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 30, yMax = 36, template = "Obstacles.Cloud", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 30, yMax = 36, template = "Obstacles.Plane", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 36, yMax = 42, template = "Obstacles.Cloud", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 36, yMax = 42, template = "Obstacles.Plane", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 42, yMax = 48, template = "Obstacles.Cloud", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 42, yMax = 48, template = "Obstacles.Plane", weight = 8, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 48, yMax = 52, template = "Obstacles.Cloud", weight = 7, kMin = 1.2, kMax = 2, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 48, yMax = 52, template = "Obstacles.Plane", weight = 5, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 52, yMax = 58, template = "Obstacles.Cloud", weight = 10, kMin = 1.2, kMax = 2, gap = 10, rMin = 50, rMax = 52, hb = -3 },
@@ -270,18 +282,21 @@ Config.terrainGen = {
 	{ yMin = 280, yMax = 320, template = "Obstacles.Meteorite", weight = 48, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 320, yMax = 400, template = "Obstacles.Satellite", weight = 144, kMin = 1.2, kMax = 2, gap = 10, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 320, yMax = 400, template = "Obstacles.Meteorite", weight = 96, kMin = 1, kMax = 1.5, gap = 10, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 19.8, yMax = 20.2, template = "Obstacles.Cloud", weight = 60, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 19.8, yMax = 20.2, template = "Obstacles.Cloud", weight = 30, kMin = 3, kMax = 5, gap = 10, rMin = 150, rMax = 220, hb = -3 },
-	{ yMin = 47.8, yMax = 48.2, template = "Obstacles.Cloud", weight = 80, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 160, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 80, kMin = 3, kMax = 5, gap = 10, rMin = 150, rMax = 220, hb = -3 },
-	{ yMin = 219.8, yMax = 220.2, template = "Obstacles.Cloud", weight = 200, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 399.8, yMax = 400.2, template = "Obstacles.Cloud", weight = 240, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 19.8, yMax = 20.2, template = "Obstacles.Cloud", weight = 24, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 19.8, yMax = 20.2, template = "Obstacles.Cloud", weight = 12, kMin = 3, kMax = 5, gap = 10, rMin = 150, rMax = 220, hb = -3 },
+	{ yMin = 47.8, yMax = 48.2, template = "Obstacles.Cloud", weight = 32, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 60, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 30, kMin = 3, kMax = 5, gap = 10, rMin = 150, rMax = 220, hb = -3 },
+	{ yMin = 219.8, yMax = 220.2, template = "Obstacles.Cloud", weight = 70, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
+	{ yMin = 399.8, yMax = 400.2, template = "Obstacles.Cloud", weight = 80, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 20, yMax = 110, template = "Obstacles.Cloud", weight = 90, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 110, yMax = 220, template = "Obstacles.Meteorite", weight = 66, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 110, yMax = 220, template = "Obstacles.Cloud", weight = 66, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 220, yMax = 400, template = "Obstacles.Satellite", weight = 150, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 220, yMax = 400, template = "Obstacles.Meteorite", weight = 120, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
+	{ yMin = 1.5, yMax = 6, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
+	{ yMin = 6, yMax = 12, template = "Obstacles.Fueltank", weight = 2, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
+	{ yMin = 12, yMax = 20, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 20, yMax = 48, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 48, yMax = 110, template = "Obstacles.Fueltank", weight = 2, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 110, yMax = 220, template = "Obstacles.Fueltank", weight = 3, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
@@ -289,16 +304,65 @@ Config.terrainGen = {
 	{ yMin = 320, yMax = 400, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	},
 }
+-- 2026-11-30：后期（110km 以上）实测太密/体型太大躲不开 → 权重×0.75、尺寸封顶 1.8；
+-- 同时补后期燃料罐：48–110 +1、110–220 +1、220–400 +2。
+-- （注意：tools/_terrain_block.lua 与 Excel 障碍生成表还没同步，之后再补）
+do
+	for _, b in ipairs(Config.terrainGen.bands) do
+		local isTank = (b.template == "Obstacles.Fueltank")
+		local y0 = b.yMin or 0
+		if isTank then
+			if y0 >= 220 then
+				b.weight = b.weight + 2
+			elseif y0 >= 110 then
+				b.weight = b.weight + 1
+			elseif y0 >= 48 then
+				b.weight = b.weight + 1
+			end
+		elseif y0 >= 220 then
+			b.weight = math.max(1, math.floor(b.weight * 0.2 + 0.5))
+			if (b.kMax or 1) > 1.5 then b.kMax = 1.5 end
+		elseif y0 >= 110 then
+			b.weight = math.max(1, math.floor(b.weight * 0.55 + 0.5))
+			if (b.kMax or 1) > 1.8 then b.kMax = 1.8 end
+		elseif y0 >= 48 then
+			b.weight = math.max(1, math.floor(b.weight * 0.55 + 0.5))
+			if (b.kMax or 1) > 1.8 then b.kMax = 1.8 end
+		elseif (b.rMin or 0) >= 150 then
+			-- 20–110 的外圈（扩张后走的大半径）也偏密，一并减量并收尺寸
+			b.weight = math.max(1, math.floor(b.weight * 0.5 + 0.5))
+			if (b.kMax or 1) > 2.5 then b.kMax = 2.5 end
+		end
+	end
+end
+-- 2026-11-30（修正）：云层保持原样，只把各阶段的非云障碍换主题：
+-- 平流层 Plane→直升机（20–48）、卡门线 Plane→热气球（48–110）、大气层 Meteorite→飞机（110–220）；
+-- 220–400 保持陨石+卫星。
+do
+	for _, b in ipairs(Config.terrainGen.bands) do
+		local y0 = b.yMin or 0
+		if b.template == "Obstacles.Plane" then
+			if y0 >= 48 then
+				b.template = "Obstacles.Hot Air Baloon"
+			elseif y0 >= 20 then
+				b.template = "Obstacles.Helicopter"
+			end
+		elseif b.template == "Obstacles.Meteorite" and y0 >= 110 and y0 < 220 then
+			b.template = "Obstacles.Plane"
+		end
+	end
+end
 
 -- ==================== 结算系数 ====================
 -- settleParams 策划未填，先占位（金币=显示距离×系数，经验=显示距离×系数）
 -- 结算说明"目前都设定成与高度相同"→ 金币=高度×1、经验=高度×1
-Config.coinPerDistance = 1.0
+Config.coinPerDistance = 100   -- 2026-11-29：金币改为 1km = 100 元（原 1:1）；火箭/燃料升级价已同步 ×100
 Config.expPerDistance  = 1.0
 -- 2026-11-12：撞击补偿 = 本局累计损失高度的 25%（金币 = 净高度 + 补偿）
-Config.obstacleCompensationPct = 0.25
+Config.obstacleCompensationPct = 0.5
 Config.antiCheatError  = 0.01   -- 防作弊：实际距离 ≤ 理论最大 × (1+误差)
-Config.flightEndDelay  = 1.5    -- v6.43：结束判定 = 速度≤0 持续该秒数后结算（1.0→1.5：留出收尾下坠时间）
+Config.flightEndDelay  = 1.5    -- v6.43：结束判定 = 速度≤0 持续该秒数后结算
+Config.endFallSeconds  = 1.8    -- 2026-11-29：结算后让火箭自由坠落该秒数，然后再收尾/传送
 Config.worldBestHeight = 400    -- v3：世界1最高高度（MaxHeightLabel"世界最高纪录"初值，仅被突破时更新）
 
 -- ==================== 世界映射系数（显示层） ====================
@@ -418,10 +482,10 @@ Config.ambient = {
 --         直接可交互登机；无玩家 Pad 背景火箭照旧。关闭：走完整机库填充 + 搬运流程。
 Config.test = {
 	-- 2026-11-13 实测：刷火箭在发射台（只刷当前型号，不开全解锁），方便 AUTO 登机
-	instantRocketOnPad = true,
-	-- 2026-11-13 实测：不清档、不补金币
-	resetAllData = true,
-	debugMoney = true,
+	instantRocketOnPad = false,
+	-- 2026-11-13 实测：不清档、不补金币（注释原本就是 false，值误写成 true 会每局把存档重置成默认）
+	resetAllData = false,
+	debugMoney = false,
 	-- 2026-11-13 实测：关掉全解锁，避免测试环境和正常档混在一起
 	unlockAllRockets = false,
 	unlockWorldCount = 4,   -- 解锁前 N 个世界赠送的火箭（世界 i → 型号 i）

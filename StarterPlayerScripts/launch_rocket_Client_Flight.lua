@@ -76,10 +76,15 @@ local camRig = {
 	transT = 0,
 	transFrom = nil,
 	autoZoom = false,
+	autoT = 0,          -- 首次自动对视角已持续时间
+	distCatchUp = false,  -- 起飞后距离从地面遮挡值自然张开到 CAMERA_PAD_DIST
+	catchDir = nil,
+	userRotated = false,  -- 玩家自己转过视角：距离过渡沿玩家视线方向，不强行拉回登机角度
 }
 local CAM_HOLD = 0.15   -- 操作结束后多久恢复跟随（秒）
-local CAMERA_PITCH_DEG = -60   -- 登机默认视角：相机视线向下多少度（改这个调仰角）
-local CAMERA_PAD_DIST = 40    -- 登机默认距离（studs，改这个调缩放）
+local AUTO_VIEW_SECONDS = 0.8   -- 登机首次自动对视角最长持续时间；之后完全交给官方相机
+local CAMERA_PITCH_DEG = -60   -- 登机推荐视角（用户预设）：正后方，相机在火箭下方 60° 仰望
+local CAMERA_PAD_DIST = 40     -- 登机推荐距离（用户预设，studs）：登机/飞行都瞄准 40，地面挡住时射线自然拉近
 -- 客户端权威横移：客户端本地算角度并直接摆火箭 X/Z；Y 跟服务端 RocketHeight；服务端只校验。
 local drive = {
 	active = false, angle = 0, ctrl = 0, tap = 0,
@@ -125,12 +130,16 @@ UserInputService.InputChanged:Connect(function(input)
 	if not camRig.active then return end
 	if input.UserInputType == Enum.UserInputType.MouseMovement then
 		if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+			camRig.userRotated = true
 			markUserControl()
 		end
 	elseif input.UserInputType == Enum.UserInputType.MouseWheel then
 		markUserControl()
+		camRig.distCatchUp = false
+		camRig.userZoomed = true
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		if camRig.touches[input] then
+			camRig.userRotated = true
 			markUserControl()
 		end
 	end
@@ -161,6 +170,169 @@ local function driveUnlocked()
 	return h * (drive.scale or 50) >= (drive.lockH or 6)
 end
 
+-- ==================== 2026-11-29：客户端碰撞检测（视觉位置命中即上报） ====================
+-- 服务端用复制后的物理位置判定，客户端领先/插值会造成：碰上了没反应、飞过去很久才响、
+-- 空旷处冒出撞击。改为客户端用本地视觉位置做 AABB，命中即 FireServer(HitEvent, 实例)。
+local HitEvent = ReplicatedStorage:FindFirstChild("HitEvent") or ReplicatedStorage:WaitForChild("HitEvent", 10)
+local obsList, obsCursor = nil, 1
+local obsHitAt = {}
+local obsBuilding = false
+local obsGenToken = 0
+local terrainCfg, terrainScale = nil, 50
+-- 2026-11-30：障碍改客户端每局本地生成（每人一套独立随机地图）
+local function generateLocalObstacles(cfg, scale)
+	if type(cfg) ~= "table" then return end
+	local old = workspace:FindFirstChild("GeneratedObstacles")
+	if old then old:Destroy() end
+	obsList, obsCursor = nil, 1
+	table.clear(obsHitAt)
+	obsBuilding = true
+	obsGenToken = obsGenToken + 1
+	local myToken = obsGenToken
+	local okT, TerrainGen = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("launch_rocket_TerrainGen"))
+	end)
+	if not okT or not TerrainGen then
+		obsBuilding = false
+		warn("[RocketIncremental] 客户端地形生成器缺失")
+		return
+	end
+	task.spawn(function()
+		local okG, err = pcall(function()
+			TerrainGen.generate(cfg, workspace, scale or 50)
+		end)
+		if not okG then warn("[RocketIncremental] 客户端地形生成失败: " .. tostring(err)) end
+		if myToken ~= obsGenToken then return end
+		obsBuilding = false
+		obsList, obsCursor = nil, 1
+		table.clear(obsHitAt)
+	end)
+end
+do
+	local NotifyEvent = ReplicatedStorage:FindFirstChild("NotifyEvent")
+	if NotifyEvent then
+		NotifyEvent.OnClientEvent:Connect(function(data)
+			if type(data) ~= "table" then return end
+			if data.terrainGen then
+				terrainCfg = data.terrainGen
+				terrainScale = data.terrainScale or 50
+			end
+			-- 登机时生成本局障碍（倒计时 5 秒足够）；飞行结束不刷，下一次登机重刷
+			if data.type == "boarding" and terrainCfg then
+				generateLocalObstacles(terrainCfg, terrainScale)
+			end
+		end)
+	end
+end
+local function buildClientObstacleList()
+	local folder = workspace:FindFirstChild("GeneratedObstacles")
+	if not folder then return nil end
+	local roots = {}
+	local function collect(f)
+		for _, inst in ipairs(f:GetChildren()) do
+			if inst:IsA("BasePart") or inst:IsA("Model") then
+				roots[#roots + 1] = inst
+			elseif inst:IsA("Folder") then
+				collect(inst)
+			end
+		end
+	end
+	collect(folder)
+	local list = {}
+	for _, root in ipairs(roots) do
+		local boxes = {}
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("BasePart") and d.Name:sub(1, 6) == "Hitbox" then
+				boxes[#boxes + 1] = { pos = d.Position, size = d.Size }
+			end
+		end
+		if #boxes == 0 then
+			if root:IsA("Model") then
+				local ok, c, s = pcall(function()
+					local cc, ss = root:GetBoundingBox()
+					return cc, ss
+				end)
+				if ok and c then boxes[1] = { pos = c.Position, size = s } end
+			elseif root:IsA("BasePart") then
+				boxes[1] = { pos = root.Position, size = root.Size }
+			end
+		end
+		if #boxes > 0 then
+			local minY, maxY = math.huge, -math.huge
+			for _, b in ipairs(boxes) do
+				local lo = b.pos.Y - b.size.Y * 0.5
+				local hi = b.pos.Y + b.size.Y * 0.5
+				if lo < minY then minY = lo end
+				if hi > maxY then maxY = hi end
+			end
+			local kind = string.find(root.Name, "Fueltank", 1, true) and "fuel" or "hard"
+			list[#list + 1] = { inst = root, boxes = boxes, minY = minY, maxY = maxY, kind = kind, active = true }
+		end
+	end
+	table.sort(list, function(a, b) return a.minY < b.minY end)
+	return list
+end
+local function hideLocalObstacle(ob)
+	local inst = ob.inst
+	if not inst then return end
+	local hidden = {}
+	local function hide(d)
+		if d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+			hidden[#hidden + 1] = { obj = d, t = d.Transparency }
+			d.Transparency = 1
+		end
+	end
+	if inst:IsA("BasePart") then hide(inst) end
+	for _, d in ipairs(inst:GetDescendants()) do hide(d) end
+	local respawn = (ob.kind == "fuel") and 8 or 3
+	task.delay(respawn, function()
+		if ob.inst ~= inst then return end
+		ob.active = true
+		for _, h in ipairs(hidden) do
+			pcall(function() if h.obj and h.obj.Parent then h.obj.Transparency = h.t end end)
+		end
+	end)
+end
+local function clientHitCheck(rocket)
+	if not HitEvent or not rocket or not rocket.Parent then return end
+	if obsBuilding then return end
+	if not obsList then
+		obsList = buildClientObstacleList()
+		obsCursor = 1
+		table.clear(obsHitAt)
+	end
+	if not obsList then return end
+	local ok, c, s = pcall(function()
+		local cc, ss = rocket:GetBoundingBox()
+		return cc, ss
+	end)
+	if not ok or not c then return end
+	local rc, rs = c.Position, s
+	local rMinY, rMaxY = rc.Y - rs.Y * 0.5, rc.Y + rs.Y * 0.5
+	while obsCursor <= #obsList and obsList[obsCursor].maxY < rMinY do
+		obsCursor = obsCursor + 1
+	end
+	local now = os.clock()
+	for i = obsCursor, #obsList do
+		local ob = obsList[i]
+		if ob.minY > rMaxY then break end
+		local hit = false
+		for _, b in ipairs(ob.boxes) do
+			if math.abs(rc.X - b.pos.X) <= (rs.X + b.size.X) * 0.5
+				and math.abs(rc.Y - b.pos.Y) <= (rs.Y + b.size.Y) * 0.5
+				and math.abs(rc.Z - b.pos.Z) <= (rs.Z + b.size.Z) * 0.5 then
+				hit = true
+				break
+			end
+		end
+		if hit and ob.active ~= false and (now - (obsHitAt[ob.inst] or 0)) > 0.6 then
+			obsHitAt[ob.inst] = now
+			ob.active = false
+			hideLocalObstacle(ob)
+			HitEvent:FireServer(ob.kind)
+		end
+	end
+end
 -- 客户端权威横移：每帧本地摆火箭；服务端读取复制后的角度做命中与钳制。
 local function driveRocket()
 	if not drive.active then return end
@@ -172,7 +344,12 @@ local function driveRocket()
 	drive.lastT = now
 	local hKm = rocket:GetAttribute("RocketHeight")
 	local radius = rocket:GetAttribute("RocketRadius")
-	if typeof(hKm) == "number" then
+	if drive.falling then
+		-- 2026-11-30：坠落阶段继续本地驱动——同一加速度向下积分，画面不暂停
+		drive.fallV = (drive.fallV or 0) + (drive.fallAccel or 10) * dt
+		drive.height = math.max(0, (drive.height or 0) - drive.fallV * dt / (drive.scale or 50))
+		hKm = drive.height
+	elseif typeof(hKm) == "number" then
 		drive.height = drive.height + (hKm - drive.height) * math.min(1, dt * 20)
 	else
 		hKm = drive.height or 0
@@ -208,20 +385,63 @@ local function driveRocket()
 		pv.AssemblyAngularVelocity = Vector3.zero
 		pv.CFrame = CFrame.new(pos) * tiltCF * CFrame.Angles(0, spinYaw, 0)
 	end)
+	pcall(clientHitCheck, rocket)
+end
+
+local function isRocketStagePart(inst)
+	local p = inst
+	while p do
+		if p:IsA("Model") and string.match(p.Name, "^Stage%d+$") then return true end
+		p = p.Parent
+	end
+	return false
 end
 
 local function resolveCameraPos(targetPos, desiredPos)
+	local delta = desiredPos - targetPos
+	local len = delta.Magnitude
+	if len < 1e-3 then return desiredPos end
+	local unit = delta.Unit
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local ignore = {}
 	if M.followRocket then table.insert(ignore, M.followRocket) end
 	if player.Character then table.insert(ignore, player.Character) end
-	params.FilterDescendantsInstances = ignore
-	local delta = desiredPos - targetPos
-	if delta.Magnitude < 1e-3 then return desiredPos end
-	local hit = workspace:Raycast(targetPos, delta, params)
-	if hit then
-		return targetPos + delta.Unit * math.max(hit.Distance - 0.5, 1)
+	-- 障碍物（云/气球/陨石…）不挡相机，穿透继续找地形/建筑；否则擦身而过的云会把相机一路拉近
+	local gen = workspace:FindFirstChild("GeneratedObstacles")
+	local origin = targetPos
+	local remain = len
+	local traveled = 0
+	for _ = 1, 6 do
+		params.FilterDescendantsInstances = ignore
+		local hit = workspace:Raycast(origin, unit * remain, params)
+		if not hit then return desiredPos end
+		if gen and hit.Instance:IsDescendantOf(gen) then
+			table.insert(ignore, hit.Instance)
+			local step = hit.Distance + 0.05
+			origin = origin + unit * step
+			remain = remain - step
+			traveled = traveled + step
+			if remain <= 0 then return desiredPos end
+		elseif isRocketStagePart(hit.Instance) then
+			-- 分离后下落的 StageN 模型不能挡相机（否则分离瞬间相机被拽到旧箭体前）
+			table.insert(ignore, hit.Instance)
+			local step = hit.Distance + 0.05
+			origin = origin + unit * step
+			remain = remain - step
+			traveled = traveled + step
+			if remain <= 0 then return desiredPos end
+		elseif hit.Instance:IsA("BasePart") and hit.Instance.Transparency >= 0.98 then
+			-- 全透明不可见墙（发射场 AirWall 等）不能挡相机
+			table.insert(ignore, hit.Instance)
+			local step = hit.Distance + 0.05
+			origin = origin + unit * step
+			remain = remain - step
+			traveled = traveled + step
+			if remain <= 0 then return desiredPos end
+		else
+			return targetPos + unit * math.max(traveled + hit.Distance - 0.5, 1)
+		end
 	end
 	return desiredPos
 end
@@ -233,8 +453,11 @@ local function updateFlightCamera(dt)
 	local rocket = M.followRocket
 	local pv = rocketMainPart(rocket)
 	if not pv then
-		-- 登机被拒/火箭被清空：立即收回相机
-		stopCameraFollow()
+		-- 分离瞬间可能短暂没有任何 BasePart / 模型正在重建：只要火箭模型还在就等下一帧，
+		-- 不能立刻收回相机（收回后相机回到角色，飞行中再也不跟）
+		if not rocket or not rocket.Parent then
+			stopCameraFollow()
+		end
 		return
 	end
 
@@ -242,17 +465,45 @@ local function updateFlightCamera(dt)
 	-- 中心变化时重取一次基准（相机位置不跳，只是后续绕新中心跟随）。
 	local centerOffset = rocket and rocket:GetAttribute("CameraCenterOffset")
 	if typeof(centerOffset) ~= "Vector3" then centerOffset = Vector3.zero end
-	if camRig.centerOffset ~= centerOffset then
-		camRig.centerOffset = centerOffset
-		camRig.lockCF = nil
-	end
 	local targetCF = pv.CFrame
 	if centerOffset.Magnitude > 1e-3 then
 		targetCF = pv.CFrame * CFrame.new(centerOffset)
 	end
+	if camRig.centerOffset ~= centerOffset then
+		camRig.centerOffset = centerOffset
+		if not camRig.autoZoom and not camRig.distCatchUp and not isUserControlling() then
+			-- 分离后主件/中心会变：保持当前锁定距离（200 或玩家自己缩放的），沿设定视角重新对准新中心。
+			-- 不能拿旧主件重算旧偏移（属性与 PrimaryPart 复制不同步时会算出 ~10 studs，整段飞行贴着火箭）。
+			local lockDist = (camRig.lockCF and camRig.lockCF.Position.Magnitude) or CAMERA_PAD_DIST
+			if lockDist < 1 then lockDist = CAMERA_PAD_DIST end
+			local dir
+			if camRig.userRotated then
+				local delta = camera.CFrame.Position - targetCF.Position
+				if delta.Magnitude > 1e-3 then dir = delta.Unit end
+			end
+			if not dir then
+				local yaw = math.atan2(targetCF.Position.X, targetCF.Position.Z)
+				local pitch = math.rad(CAMERA_PITCH_DEG)
+				local cp = math.cos(pitch)
+				dir = Vector3.new(math.sin(yaw) * cp, math.sin(pitch), math.cos(yaw) * cp)
+			end
+			local newPos = resolveCameraPos(targetCF.Position, targetCF.Position + dir * lockDist)
+			camera.CFrame = CFrame.lookAt(newPos, targetCF.Position, Vector3.yAxis)
+			camRig.lockCF = flatCFrame(targetCF):Inverse() * camera.CFrame
+		else
+			camRig.lockCF = nil
+		end
+	end
 
 	-- 起飞阶段：角度固定，距离由地面/场景碰撞自然拉近，直到能放下设定距离后交给官方相机
 	if camRig.autoZoom then
+		-- 只做“最开始自动转到推荐视角”：玩家一操作就立刻释放；最长 AUTO_VIEW_SECONDS 后也释放
+		camRig.autoT = (camRig.autoT or 0) + dt
+		if isUserControlling() then
+			camRig.autoZoom = false
+			camRig.lockCF = nil
+			return
+		end
 		local target = targetCF.Position
 		local yaw = math.atan2(target.X, target.Z)
 		local pitch = math.rad(CAMERA_PITCH_DEG)
@@ -262,8 +513,36 @@ local function updateFlightCamera(dt)
 		local desired = target + dir * dist
 		local camPos = resolveCameraPos(target, desired)
 		camera.CFrame = CFrame.lookAt(camPos, target, Vector3.yAxis)
-		if (camPos - desired).Magnitude < 0.05 then
+		if (camPos - desired).Magnitude < 0.05 or camRig.autoT >= AUTO_VIEW_SECONDS then
 			camRig.autoZoom = false
+			camRig.lockCF = flatCFrame(targetCF):Inverse() * camera.CFrame
+		end
+		return
+	end
+
+	-- 起飞后距离过渡：视角保持登机时设定的「正后方 + CAMERA_PITCH_DEG」，距离始终瞄准
+	-- CAMERA_PAD_DIST；被地面/建筑挡住时射线自然拉近（不穿模），升高后自然张开到设定距离。
+	-- 玩家自己转过视角就沿玩家当前视线方向，只变化距离，不强行改视角。
+	if camRig.distCatchUp and not isUserControlling() then
+		local target = targetCF.Position
+		local dir
+		if camRig.userRotated then
+			local delta = camera.CFrame.Position - target
+			if delta.Magnitude > 1e-3 then dir = delta.Unit end
+		end
+		if not dir then
+			local yaw = math.atan2(target.X, target.Z)
+			local pitch = math.rad(CAMERA_PITCH_DEG)
+			local cp = math.cos(pitch)
+			dir = Vector3.new(math.sin(yaw) * cp, math.sin(pitch), math.cos(yaw) * cp)
+		end
+		camRig.catchDir = dir
+		local desired = target + dir * CAMERA_PAD_DIST
+		local resolved = resolveCameraPos(target, desired)
+		camera.CFrame = CFrame.lookAt(resolved, target, Vector3.yAxis)
+		if (resolved - desired).Magnitude < 0.05 then
+			camRig.distCatchUp = false
+			camRig.catchDir = nil
 			camRig.lockCF = flatCFrame(targetCF):Inverse() * camera.CFrame
 		end
 		return
@@ -426,6 +705,8 @@ end)
 				-- 只在登机时定视角；起飞后不再强制改变相机
 				-- 客户端权威横移初始化
 				drive.active = data.clientDrive == true
+				drive.falling = false
+				drive.fallV = 0
 				drive.angle = data.angle0 or 0
 				drive.angle0 = data.angle0 or 0
 				drive.ctrl = 0
@@ -448,9 +729,18 @@ end)
 				-- v36：起飞瞬间服务端会把火箭摆正朝向（PivotTo lookAt）+ 抬离台面 2 stud，
 				-- 脚本轨道相机不依赖 lockCF；起飞姿态由客户端 drive 控制
 				createVisualProxy(data.rocket, data)
+				obsList, obsCursor = nil, 1
+				table.clear(obsHitAt)
+				-- 兵底：若登机事件没拿到地形配置（旧服务端/时序），用 start 下发的配置生成
+				if data.terrainGen and not workspace:FindFirstChild("GeneratedObstacles") then
+					terrainCfg, terrainScale = data.terrainGen, data.terrainScale or 50
+					generateLocalObstacles(terrainCfg, terrainScale)
+				end
 			elseif data.kind == "end" then
 				destroyVisualProxy(data.rocket)
 				clearStageFallsFor(data.rocket)   -- v41：飞行结束清掉分离段的本地替身
+				obsList, obsCursor = nil, 1
+				table.clear(obsHitAt)
 			elseif data.kind == "stage_detach" then
 				startStageFall(data)   -- v41：分离段改由本机克隆替身本地积分（见下方 RenderStepped）
 			elseif data.kind == "theta_stop" then
@@ -537,11 +827,9 @@ local function startCameraFollow()
 	camRig.centerOffset = off0
 	camera.CameraType = Enum.CameraType.Custom
 	camera.CameraSubject = rocket
-	-- 推荐默认视角：正后方（背离圆心）+ 俯仰 -37.8°（相机在火箭中心下方仰望）+ 按火箭高度缩放的 26 studs
+	-- 推荐默认视角：正后方（背离圆心）+ 俯仰 -60°（相机在火箭中心下方仰望）+ 距离 40
 	local target = pv.Position + off0
-	local _, size = rocket:GetBoundingBox()
-	local h = math.max(size.Y, 10)
-	local dist = math.clamp(CAMERA_PAD_DIST * (h / 31.9), 15, 70)
+	local dist = CAMERA_PAD_DIST
 	local pitch = math.rad(CAMERA_PITCH_DEG)
 	local yaw = math.atan2(target.X, target.Z)   -- 径向朝外 = 火箭正后方
 	local cp = math.cos(pitch)
@@ -549,11 +837,16 @@ local function startCameraFollow()
 	local camPos = resolveCameraPos(target, target + dir * dist)
 	camera.CFrame = CFrame.lookAt(camPos, target, Vector3.yAxis)
 	camRig.autoZoom = true
+	camRig.autoT = 0
+	camRig.distCatchUp = true
+	camRig.catchDir = nil
+	camRig.userZoomed = false
+	camRig.userRotated = false
 	camRig.lockCF = nil
 	camRig.controlUntil = 0
 end
 
-stopCameraFollow = function()
+stopCameraFollow = function(isSettle)
 	camRig.active = false
 	camRig.lockCF = nil
 	camRig.centerOffset = nil
@@ -568,14 +861,69 @@ stopCameraFollow = function()
 	restoreRocketCollision()
 
 	camera = workspace.CurrentCamera
-	if camera then
-		local target = defaultCameraType
-		if target == Enum.CameraType.Scriptable then target = Enum.CameraType.Custom end
-		camera.CameraType = target
-		local char = player and player.Character
-		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-		if humanoid then camera.CameraSubject = humanoid end
+	local cam = camera
+	if not cam then return end
+	local target = defaultCameraType or Enum.CameraType.Custom
+	if target == Enum.CameraType.Scriptable then target = Enum.CameraType.Custom end
+	local char = player and player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and humanoid) then
+		cam.CameraType = target
+		if humanoid then cam.CameraSubject = humanoid end
+		return
 	end
+	-- 2026-11-29：不再黑屏/冻结结算。
+	-- isSettle=true：坠落结束、角色已传送 → 直接切回角色标准第三人称；
+	-- 其他（下机/取消）：冻结当前画面，等角色被传送后再切（不黑屏）。
+	local function snapToCharacter()
+		cam.CameraType = target
+		if humanoid then cam.CameraSubject = humanoid end
+		if hrp then
+			local look = hrp.CFrame.LookVector
+			local flat = Vector3.new(look.X, 0, look.Z)
+			if flat.Magnitude < 1e-3 then flat = Vector3.new(0, 0, 1) end
+			flat = flat.Unit
+			cam.CFrame = CFrame.lookAt(hrp.Position - flat * 14 + Vector3.new(0, 6, 0), hrp.Position + Vector3.new(0, 2, 0), Vector3.yAxis)
+		end
+	end
+	if isSettle then
+		-- 2026-11-30（用户要求）：飞行结束传送后，角色面朝圆心，相机切成标准第三人称并且在角色背后
+		task.spawn(function()
+			task.wait(0.25)
+			char = player and player.Character
+			hrp = char and char:FindFirstChild("HumanoidRootPart")
+			humanoid = char and char:FindFirstChildOfClass("Humanoid")
+			if hrp then
+				local face = Vector3.new(-hrp.Position.X, 0, -hrp.Position.Z)
+				if face.Magnitude < 0.01 then face = Vector3.new(0, 0, -1) end
+				hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + face.Unit)
+			end
+			snapToCharacter()
+		end)
+		return
+	end
+	if not (hrp and humanoid) then
+		snapToCharacter()
+		return
+	end
+	cam.CameraType = Enum.CameraType.Scriptable
+	task.spawn(function()
+		local startPos = hrp.Position
+		local t0 = os.clock()
+		while os.clock() - t0 < 2.0 do
+			task.wait(0.05)
+			char = player and player.Character
+			hrp = char and char:FindFirstChild("HumanoidRootPart")
+			humanoid = char and char:FindFirstChildOfClass("Humanoid")
+			if hrp and humanoid and humanoid.Health > 0 then
+				if (hrp.Position - startPos).Magnitude > 10 then break end
+				if os.clock() - t0 > 0.2 then break end
+			end
+		end
+		if not cam or not cam.Parent then return end
+		snapToCharacter()
+	end)
 end
 
 -- v81：相机接口尽早注册（在下面还有一大段飞行输入/特效装配之前）——
@@ -583,6 +931,20 @@ end
 -- 晚注册会表现为“登机后马上取消，相机还绑在火箭上”。
 M.startCameraFollow = startCameraFollow
 M.stopCameraFollow = stopCameraFollow
+-- 2026-11-29：结算时只停本地驱动（火箭交给物理自由坠落），相机继续跟随到传送完
+M.stopDriveKeepCamera = function()
+	drive.active = false
+	drive.ctrl = 0
+	drive.tap = 0
+	drive.lastT = nil
+	drive.falling = false
+end
+-- 2026-11-30：结算后继续本地驱动坠落（同一加速度往下），避免停驱动造成的卡顿
+M.startDriveFall = function(accelStuds)
+	drive.falling = true
+	drive.fallV = 0
+	drive.fallAccel = accelStuds or 10
+end
 
 -- ---------- 以下变量仅供飞行控制（输入上报/心跳）使用，与相机无关 ----------
 local moveKeyHeld = 0        -- 左右旋转输入按住计数（键盘/按钮按下+1、松开-1；<=0=已松手，立即退出补偿）
@@ -606,6 +968,7 @@ local function stopHoldHeartbeat()
 	heartBeatLoop = nil
 end
 local function startHoldHeartbeat(dir, srcKey)
+	if not drive.active then return end   -- 大厅走路按 A/D 不启动长按心跳/音效
 	if heartBeatLoop and heartBeatDir == dir then return end  -- 同一方向已心跳，不重复启动
 	stopHoldHeartbeat()
 	heartBeatDir = dir
@@ -614,7 +977,7 @@ local function startHoldHeartbeat(dir, srcKey)
 	holdAudioToken = holdAudioToken + 1
 	local tok = holdAudioToken
 	task.delay(0.18, function()
-		if tok == holdAudioToken and heartBeatDir == dir then
+		if tok == holdAudioToken and heartBeatDir == dir and drive.active then
 			if M.startMoveHold then M.startMoveHold() end
 		end
 	end)
@@ -697,6 +1060,8 @@ end)
 -- 统一上报：按下/抬起 → MoveEvent:FireServer(dir, pressed)
 -- dir = -1 左 / 1 右；pressed = true 按下（服务端立即步进 tapStepDeg）/ false 抬起（服务端清除该方向长按）
 local function sendMove(dir, pressed)
+	-- 不在飞行状态（大厅走路/登机中）不处理左右控制，也不发移动音/不上报服务端
+	if not drive.active then return end
 	-- 客户端权威：本地先记角度输入（按下 10° 步进 / 按住 60°/s），服务端只收同一事件做校验。
 	if pressed then
 		if drive.ctrl ~= dir then

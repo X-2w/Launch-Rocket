@@ -148,6 +148,7 @@ makeStateBgTransparent(flying)
 
 -- v9.4：移动端隐藏默认 TouchControls（虚拟摇杆/跳跃按钮）——登机/飞行中隐藏，回大厅/脱离恢复
 local GuiService = game:GetService("GuiService")
+local rocketState = nil   -- RocketState 控制器初始化后赋值（setState 控制显示/隐藏）
 local function setState(s)
 	-- 诊断：点火倒计时期间如果登机面板被切走，打一行日志便于定位（不影响流程）
 	if s ~= "boarding" and pg then
@@ -160,6 +161,7 @@ local function setState(s)
 	if lobby then lobby.Visible = (s == "lobby") end
 	if boarding then boarding.Visible = (s == "boarding") end
 	if flying then flying.Visible = (s == "flying") end
+	if rocketState then rocketState.Visible = (s == "flying") end
 	GuiService.TouchControlsEnabled = (s ~= "boarding" and s ~= "flying")
 end
 setState("lobby")
@@ -190,6 +192,142 @@ M.playClick = nil   -- 由 Audio 模块装配时注入（见 Audio require）
 M.StopEvent = StopEvent
 M.DeboardEvent = DeboardEvent
 M.NotifyEvent = NotifyEvent
+
+-- ==================== RocketState：当前阶段的撞击次数 ====================
+-- 只在飞行显示；整枚火箭所有阶段的可撞次数一次性展示。
+-- 方块颜色按阶段取；撞击从左到右变灰；分离只进位，不删除已显示方块。
+rocketState = findAny(root, {"RocketState"}, "Frame")
+local rsFrameTpl = nil
+local rsFrames, rsFrameStage, rsUsed = {}, {}, {}
+local rsHp, rsStage, rsStages = {}, 1, 0
+local rsColors = {}
+local RS_PALETTE = {
+	Color3.fromRGB(65, 252, 255),
+	Color3.fromRGB(110, 255, 150),
+	Color3.fromRGB(255, 195, 70),
+	Color3.fromRGB(200, 140, 255),
+}
+local RS_GREY = Color3.fromRGB(191, 191, 191)
+
+if rocketState then
+	rocketState.Visible = false
+	local f1 = rocketState:FindFirstChild("1")
+	local f3 = rocketState:FindFirstChild("3")
+	if f1 then
+		RS_PALETTE[1] = f1.BackgroundColor3
+		rsFrameTpl = f1:Clone()
+		rsFrameTpl.Name = "__tpl"
+		rsFrameTpl.Visible = false
+	end
+	if f3 then RS_GREY = f3.BackgroundColor3 end
+	for i = 1, 3 do
+		local f = rocketState:FindFirstChild(tostring(i))
+		if f then f:Destroy() end
+	end
+	if rsFrameTpl then rsFrameTpl.Parent = rocketState end
+end
+
+local function rsClearFrames()
+	for _, f in ipairs(rsFrames) do
+		if f and f.Parent then f:Destroy() end
+	end
+	rsFrames = {}
+	rsFrameStage = {}
+	rsUsed = {}
+end
+
+-- 整枚火箭所有阶段一次性铺开：每级按可撞次数放方块，最后一级 1 个；全等宽。
+local function rsRenderAll()
+	rsClearFrames()
+	if not rocketState or not rsFrameTpl or rsStages < 1 then return end
+	local nSmall = 0
+	for st = 1, rsStages - 1 do nSmall = nSmall + rsHp[st] end
+	local gap = 0.04
+	local total = nSmall + 1
+	local w = (1 - (total - 1) * gap) / total
+	local idx = 1
+	for st = 1, rsStages - 1 do
+		local color = rsColors[st] or RS_PALETTE[1]
+		for _ = 1, rsHp[st] do
+			local f = rsFrameTpl:Clone()
+			f.Name = "Hit" .. idx
+			f.Visible = true
+			f.BackgroundColor3 = color
+			f.Position = UDim2.new((idx - 1) * (w + gap), 0, 0, 0)
+			f.Size = UDim2.new(w, 0, 1, 0)
+			f.Parent = rocketState
+			rsFrames[idx] = f
+			rsFrameStage[idx] = st
+			rsUsed[idx] = false
+			idx = idx + 1
+		end
+	end
+	local bar = rsFrameTpl:Clone()
+	bar.Name = "FinalBar"
+	bar.Visible = true
+	bar.BackgroundColor3 = rsColors[rsStages] or RS_PALETTE[1]
+	bar.Position = UDim2.new(nSmall * (w + gap), 0, 0, 0)
+	bar.Size = UDim2.new(w, 0, 1, 0)
+	bar.Parent = rocketState
+	rsFrames[idx] = bar
+	rsFrameStage[idx] = rsStages
+	rsStage = 1
+end
+
+local function rsBuild(rocket)
+	rsStages = 0
+	rsStage = 1
+	if not rocket then rsClearFrames() return end
+	local stageNums = {}
+	for _, c in ipairs(rocket:GetChildren()) do
+		local n = tonumber(c.Name:match("^Stage(%d+)$"))
+		if n then stageNums[#stageNums + 1] = n end
+	end
+	table.sort(stageNums)
+	rsStages = #stageNums
+	local baseHp = (rsStages >= 3) and {4, 3, 2} or {3, 3}   -- 与服务端 stageMaxHitsByModel 对齐（SLS 4/3/2，STS 3/3）
+	rsHp = {}
+	rsColors = {}
+	for i = 1, rsStages do
+		rsHp[i] = baseHp[i] or 2
+		rsColors[i] = RS_PALETTE[((i - 1) % #RS_PALETTE) + 1]
+	end
+	rsRenderAll()
+end
+
+local function rsOnHit()
+	if rsStages < 1 or rsStage >= rsStages then return end
+	for i = 1, #rsFrames do
+		if rsFrameStage[i] == rsStage and rsFrames[i] and not rsUsed[i] then
+			rsUsed[i] = true
+			rsFrames[i].BackgroundColor3 = RS_GREY
+			return
+		end
+	end
+end
+
+local function rsOnDetach(rocket)
+	if not rocket or rocket ~= M.followRocket then return end
+	if rsStage < rsStages then
+		rsStage = rsStage + 1   -- 只进位，不重建：所有阶段的方块常驻
+	end
+end
+
+local rsRVE = ReplicatedStorage:FindFirstChild("RocketVisualEvent")
+if rsRVE then
+	rsRVE.OnClientEvent:Connect(function(data)
+		if data and data.kind == "stage_detach" then rsOnDetach(data.rocket) end
+	end)
+else
+	task.spawn(function()
+		local r = ReplicatedStorage:WaitForChild("RocketVisualEvent", 10)
+		if r then
+			r.OnClientEvent:Connect(function(data)
+				if data and data.kind == "stage_detach" then rsOnDetach(data.rocket) end
+			end)
+		end
+	end)
+end
 
 -- ==================== 通用按钮按压反馈（按下缩小 0.92、松开恢复 1.0） ====================
 -- v9.3：纯渲染缩放（UIScale），不修改 Size/Position——
@@ -289,6 +427,10 @@ local hBar       = find(root, "HeightProgress", "Frame")
 local hBg        = find(hBar, "HeightProgressBG", "ImageLabel") or find(hBar, "HeightProgressBG", "Frame")   -- 文档：HeightProgressBG 为 ImageLabel
 local bestLine   = find(hBar, "BestLine")
 local playerImg  = find(hBar, "Player")
+-- 用户在 Studio 里把 Player 摆在了 400km 位置（当前 Y.Scale=-0.05）。
+-- 以这个点为 400km 锚点，向下一整条高度到 0km；不再写死 0/1 或像素值。
+local hTopY = (playerImg and playerImg.Position.Y.Scale) or 0
+local bTopY = (bestLine and bestLine.Position.Y.Scale) or 0
 
 -- ---------- v45（用户拍板）：高度条按 5 个阶段**均分**映射 ----------
 -- Y.Scale = 0 → 最高阶段顶（默认 400km），= 1 → 0km；每阶段占 1/5 高度，段内按 km 线性插值；
@@ -340,7 +482,7 @@ local function syncFlyers(list)
 			local img = ensureFlyerIcon(uid)
 			if img then
 				local pos = img.Position
-				img.Position = UDim2.new(pos.X.Scale, pos.X.Offset, heightToScale(item.height or 0), pos.Y.Offset)
+				img.Position = UDim2.new(pos.X.Scale, pos.X.Offset, hTopY + heightToScale(item.height or 0), pos.Y.Offset)
 			end
 		end
 	end
@@ -377,6 +519,12 @@ if not hudMult then warn("[RocketIncremental] 未找到倍率控件（候选：M
 if not hudAddS then warn("[RocketIncremental] 未找到加速度控件（候选：CurrentAddSpeed/AddSpeedLabel/AccelLabel/加速度），加速度将不更新") end
 local hudAddM   = findAny(flying, {"AddMoney", "RewardLabel", "MoneyLabel", "Earnings", "CoinLabel", "收益", "EarnLabel"}, "TextLabel")
 	or findAny(flying, {"AddMoney", "RewardLabel", "MoneyLabel", "Earnings", "CoinLabel", "收益", "EarnLabel"})
+local needMoney = findAny(root, {"NeedMoney"}, "TextLabel") or find(root, "NeedMoney", "TextLabel")
+local needMoneyBaseColor = needMoney and needMoney.TextColor3 or Color3.fromRGB(255, 255, 255)
+if needMoney then needMoney.TextScaled = true end
+local needMoneyMoney = 0
+local needMoneyLevel = 1
+local needMoneyData = nil
 
 -- ---------- 撞击扣速显示（修改稿：控件命名改为 SpeedLossLabel，替代原 SubjectSpeed/SubSpeed；多行滚动，最多3行、超出移除最旧、每条1秒后消失） ----------
 local subSpeed = findAny(flying, {"SpeedLossLabel", "SubjectSpeed", "SubSpeed", "SpeedLoss", "SubLabel", "扣速"}, "TextLabel")
@@ -575,8 +723,11 @@ else
 end
 
 local coeff = 0.8
-local launchMin = 0.8   -- 蓄力下限/上限，init 广播后由 Config.launchCoeff* 覆盖（换世界自适应；修改稿上限=满蓄力1.5）
-local launchMax = 1.5   -- 修改稿：长按蓄力满 5 秒达 1.5 倍率（init 广播后覆盖）
+local launchMin = 0.8
+local launchMax = 1.2   -- 0.8–1.2；不点击自动蓄到 1.0，长按满 5 秒到 1.2
+local autoT = 0          -- 自动蓄力已累计秒数（上限 CHARGE_SECONDS）
+local holdTicks = 0      -- 长按累计 tick 数（上限 CHARGE_TICKS）
+local chargeProgress = 0 -- 0..1：自动 0.5 + 长按 0.5
 local charging = false
 local launched = false         -- v3：本局已起飞（防重复发射）
 local ignitionOn = false        -- 用户修正：首次点击 broost 启动点火倒计时后置 true，进入可蓄力状态（倒计时协程/起飞/取消时清 false）
@@ -631,15 +782,59 @@ end
 if player.Character then bindJumpWatch(player.Character) end
 player.CharacterAdded:Connect(bindJumpWatch)
 
+local CHARGE_SECONDS = 5   -- 发射倒计时秒数（init 广播由 Config.launchCountdownSeconds 覆盖；同时驱动点火倒计时 N→1 与蓄满时长）
+local CHARGE_TICKS = 100   -- 蓄力点击次数/tick 数（init 广播由 Config.launchChargeTicks 覆盖；每次涨幅 1/tick、tick 间隔 = 倒计时/tick）
+
 local function updateChargeBar()
-	local span = launchMax - launchMin
+	local p = math.clamp(chargeProgress, 0, 1)
 	if chargeFill then
-		chargeFill.Size = UDim2.new(math.clamp((coeff - launchMin) / span, 0, 1), 0, 1, 0)
+		chargeFill.Size = UDim2.new(p, 0, 1, 0)
+		-- 颜色跟随进度：低=红橙，中=黄，高=绿
+		local c
+		if p < 0.5 then
+			c = Color3.fromRGB(255, 90, 60):Lerp(Color3.fromRGB(255, 210, 60), p / 0.5)
+		else
+			c = Color3.fromRGB(255, 210, 60):Lerp(Color3.fromRGB(80, 255, 120), (p - 0.5) / 0.5)
+		end
+		if chargeFill:IsA("Frame") then
+			chargeFill.BackgroundColor3 = c
+		elseif chargeFill:IsA("ImageLabel") then
+			chargeFill.ImageColor3 = c
+		end
 	end
 	if broost and broost:IsA("TextLabel") then
-		broost.Text = string.format("Charge %.0f%%", math.clamp((coeff - launchMin) / span, 0, 1) * 100)
+		broost.Text = string.format("Charge %.0f%%", p * 100)
 	end
 end
+
+-- 自动蓄力 5 秒匀速涨到 0.5（= 倍率 1.0）；点击/长按按 1/CHARGE_TICKS 直接填满整条（20 次满 → 1.2）。
+local function refreshCharge()
+	local autoPart = math.clamp(autoT / math.max(CHARGE_SECONDS, 0.01), 0, 1) * 0.5
+	local clickPart = math.clamp(holdTicks / math.max(CHARGE_TICKS, 1), 0, 1)
+	chargeProgress = math.clamp(autoPart + clickPart, 0, 1)
+	coeff = launchMin + chargeProgress * (launchMax - launchMin)
+	updateChargeBar()
+end
+
+local function resetChargeState()
+	autoT = 0
+	holdTicks = 0
+	chargeProgress = 0
+	coeff = launchMin
+	updateChargeBar()
+end
+
+-- 不点击也自己涨：登机期间每 0.05s 加一点，5s 到 1.0；起飞/离机后停。
+task.spawn(function()
+	local step = 0.05
+	while true do
+		task.wait(step)
+		if ignitionOn and not launched then
+			autoT = math.min(autoT + step, CHARGE_SECONDS)
+			refreshCharge()
+		end
+	end
+end)
 
 -- ---------- 点火 / 蓄力（设计文档：删除 LaunchButton；broost 首次点击启动倒计时、再长按蓄力、蓄满 5 秒自动起飞，满蓄力 1.5 倍率） ----------
 -- broost 为按钮（TextButton/ImageButton）：MouseButton1Down/Up 长按
@@ -653,8 +848,7 @@ local function cancelTaskSafe(t)
 	end
 end
 
-local CHARGE_SECONDS = 5   -- 发射倒计时秒数（init 广播由 Config.launchCountdownSeconds 覆盖；同时驱动点火倒计时 N→1 与蓄满时长）
-local CHARGE_TICKS = 100   -- 蓄力点击次数/tick 数（init 广播由 Config.launchChargeTicks 覆盖；每次涨幅 1/tick、tick 间隔 = 倒计时/tick）
+-- CHARGE_SECONDS / CHARGE_TICKS 已在上方蓄力段声明，此处不再重复 local（避免 init 只覆盖到后声明）
 
 -- v-next：把「点火中」状态写到 UI 根属性上——Client_FX 用倒计时控件可见性兜底判断点火，
 -- 控件找不到/被别的面板挡住时还能靠这个属性触发预喷特效（AUTO 自动流程尤其需要）。
@@ -670,6 +864,7 @@ local function resetLaunchState()
 	charging = false
 	ignitionOn = false
 	setIgnitingFlag(false)
+	resetChargeState()
 	if M.stopCountdown then M.stopCountdown() end
 	if countdownTask then cancelTaskSafe(countdownTask); countdownTask = nil end
 	if chargeTask then cancelTaskSafe(chargeTask); chargeTask = nil end
@@ -711,8 +906,7 @@ local function doLaunch()
 		end
 		if launched then setState("flying") end
 	end)
-	coeff = launchMin
-	updateChargeBar()
+	resetChargeState()
 	M.flyingState = true
 	-- 注意：这里不再 setState("flying")，切换时机交给上面等 flying_start 的协程
 end
@@ -727,6 +921,8 @@ local function startIgnition()
 	end
 	ignitionOn = true
 	setIgnitingFlag(true)
+	autoT = 0   -- 自动蓄力只在点火后的倒计时 5 秒内进行
+	refreshCharge()
 	if M.startCountdown then M.startCountdown() end
 	if countdown then countdown.Visible = true end
 	-- 兜底：点火期间登机面板必须是可见的（倒计时数字就挂在里面）。
@@ -764,12 +960,12 @@ local function beginHoldCharge()
 	if chargeTask then cancelTaskSafe(chargeTask); chargeTask = nil end   -- 防重复蓄力协程叠加双倍速率
 	chargeTask = task.spawn(function()
 		while charging do
-			-- 每 tick 涨 1/CHARGE_TICKS（默认 100 tick 蓄满），tick 间隔 = CHARGE_SECONDS/CHARGE_TICKS（默认 0.05s），蓄满时长 = 倒计时秒数
-			coeff = math.min(launchMax, coeff + (launchMax - launchMin) / CHARGE_TICKS)
-			updateChargeBar()
+			-- 每 tick 加 1/CHARGE_TICKS（默认 100 tick），tick 间隔 = CHARGE_SECONDS/CHARGE_TICKS（默认 0.05s）
+			holdTicks = math.min(CHARGE_TICKS, holdTicks + 1)
+			refreshCharge()
 			-- 倒计时文本由点火倒计时协程（countdownTask）独占更新；蓄力协程不再写 countdown.Text，
 			-- 避免点击 broost 启动蓄力时把正在递减的倒计时刷回 5（表现为"点击重置倒计时"）
-			if coeff >= launchMax then
+			if chargeProgress >= 1 then
 				-- 蓄力蓄满：自动起飞（不等待松手）；异步调用避免在蓄力协程内取消自身导致起飞流程中断
 				charging = false
 				task.spawn(doLaunch)
@@ -846,8 +1042,6 @@ local function cancelBoarding()
 	if tick() - lastCancelTick < 0.5 then return end
 	lastCancelTick = tick()
 	resetLaunchState()
-	coeff = launchMin
-	updateChargeBar()
 	boardActive = false   -- v3 复查：取消登机后清除登机标志
 	autoReady = false   -- v4：取消登机同时清除 AUTO 等待标志，防 AUTO 误判已登机
 	if autoOn then setAutoOn(false) end   -- v5：取消登机视为手动干预，自动关闭 AUTO
@@ -892,7 +1086,6 @@ local exitBtn = find(flying, "ExitButton", "TextButton") or find(flying, "ExitBu
 
 local function deboardLocally()
 	resetLaunchState()
-	coeff = launchMin
 	M.flyingState = false
 	boardActive = false   -- v3 复查：脱离后清除登机标志
 	if type(M.stopCameraFollow) == "function" then
@@ -957,7 +1150,8 @@ local function closePanel(panel)
 	panelKeepOpen[panel] = false
 	panel.Visible = false
 end
-if shopPanel then hookKeepOpen(shopPanel) end
+-- hookKeepOpen 已移除：它会把任何非 closePanel 的关闭强制恢复成打开，导致按钮 toggle 被弹回。
+-- 面板关闭统一走 closePanel（Visible=false），不再做恢复。
 if shopBtn and shopPanel then
 	shopBtn.MouseButton1Click:Connect(function()
 		-- v7.6：主动开关走 closePanel 豁免（toggle 关闭不会被防误关恢复；互斥关闭重生同样豁免）
@@ -1013,7 +1207,8 @@ if shopBtn and shopPanel then
 		if not shopBuy.btn then return end
 		local isMax
 		if kind == "rocket" then
-			isMax = shopData and shopData.rocketId and maxRocket and shopData.rocketId >= maxRocket
+			-- 2026-11-29：按型号自己的档位序列判断上限（老火箭 7 档、新火箭 5 档）
+			isMax = shopData and shopData.nextRocketId == nil
 		else
 			isMax = shopData and shopData.fuelId and maxFuel and shopData.fuelId >= maxFuel
 		end
@@ -1100,10 +1295,13 @@ if shopBtn and shopPanel then
 			local kind = shopSel.currentKind
 			if kind == "thrust" then kind = "rocket" end
 			kind = kind or "fuel"
-			-- v7.6：已达上限直接忽略点击（Buy 文本已显示 MAX），避免误发购买请求触发服务端 log
-			local limit = (kind == "rocket") and maxRocket or maxFuel
-			local curId = (kind == "rocket") and shopData and shopData.rocketId or (shopData and shopData.fuelId)
-			if curId and limit and curId >= limit then return end
+			-- v7.6：已达上限直接忽略点击
+			if kind == "rocket" then
+				if shopData and shopData.nextRocketId == nil then return end
+			else
+				local curId = shopData and shopData.fuelId
+				if curId and maxFuel and curId >= maxFuel then return end
+			end
 			BuyEvent:FireServer(kind)
 		end)
 		installPressFeedback(buyBtn)
@@ -1147,7 +1345,8 @@ end
 -- 打开按钮与面板内确认按钮同名，查找时必须排除 RebirthPanel 子树，避免把确认按钮误当打开入口。
 rebirthPanel = find(lobby, "RebirthPanel")
 if rebirthPanel then rebirthPanel.Visible = false end
-if rebirthPanel then hookKeepOpen(rebirthPanel) end   -- v7.6：重生面板同样接入防误关
+if rebirthPanel then rebirthPanel.Visible = false end
+-- hookKeepOpen 已移除（同上，避免关闭后被恢复）
 -- 重生面板数值刷新（设计文档：Process>Level/LevelUP/FillArea>Fill 进度条 Xscale、Change>Before/After 倍率）
 -- 节点缺失时防御跳过，不影响按钮绑定；updateRebirthPanel 由 init / rebirthed 广播驱动
 local rebirthLevelText, rebirthLevelUpText, rebirthFill, rebirthBefore, rebirthAfter = nil, nil, nil, nil, nil
@@ -1229,8 +1428,12 @@ if rebirthPanel then
 	end
 	if rebirthOpenBtn then
 		rebirthOpenBtn.MouseButton1Click:Connect(function()
-			if rebirthPanel then rebirthPanel.Visible = true end
-			if shopPanel then closePanel(shopPanel) end   -- v7.6：弹窗互斥，主动关闭商店豁免恢复
+			if rebirthPanel.Visible then
+				closePanel(rebirthPanel)
+			else
+				rebirthPanel.Visible = true
+				if shopPanel then closePanel(shopPanel) end   -- 弹窗互斥：打开重生时关闭商店
+			end
 		end)
 		installPressFeedback(rebirthOpenBtn)
 	else
@@ -1376,8 +1579,6 @@ local function autoFlyLoop()
 		if not autoOn or not autoReady then break end
 		-- 5) 模拟点击发射按钮（完整点击回调链：按下蓄力+松手启动点火倒计时），倒计时 5→1 归零自动起飞
 		resetLaunchState()
-		coeff = launchMin   -- AUTO 不模拟长按蓄力，按未蓄力下限发射
-		updateChargeBar()
 		clickBroost()
 		-- 6) 等倒计时走完（launched=true）再等飞行结束。
 		-- v-next 修复：旧代码点完火立刻判 M.flyingState——倒计时期间它还是 false，
@@ -1449,7 +1650,7 @@ local function fmtHeightBoth(km, studs, velStuds)
 end
 
 local function updateMoney(m)
-	setText(moneyLabel, formatDec(round2(m), 2))
+	setText(moneyLabel, formatInt(math.floor((m or 0) + 0.5)))   -- 2026-11-30：金币不保留两位小数
 end
 
 local function updateLevel(level, exp, need)
@@ -1475,6 +1676,17 @@ end
 --       飞行中由服务端 worldBest 广播覆盖（世界纪录突破时同步扩大），避免破纪录后游标提前满格
 local hudRangeH = 400
 -- 高度/纪录不设显示上限（v7 曾截断到 400km，已按用户要求移除；进度条分母由 worldBest 广播覆盖）
+local function heightColor(h)
+	local t = math.clamp((tonumber(h) or 0) / 400, 0, 1)
+	local a = Color3.fromRGB(255, 255, 255)
+	local b = Color3.fromRGB(255, 230, 80)
+	local c = Color3.fromRGB(255, 80, 60)
+	if t < 0.5 then
+		return a:Lerp(b, t / 0.5)
+	end
+	return b:Lerp(c, (t - 0.5) / 0.5)
+end
+
 local function updateHeight(current, best)
 	current = current or 0
 	best = best or 0
@@ -1482,18 +1694,117 @@ local function updateHeight(current, best)
 	-- （只改 Y 的 Scale，X 的 scale/offset 与 Y 的 offset 全部保留不动）
 	if playerImg then
 		local pos = playerImg.Position
-		playerImg.Position = UDim2.new(pos.X.Scale, pos.X.Offset, heightToScale(current), pos.Y.Offset)
+		playerImg.Position = UDim2.new(pos.X.Scale, pos.X.Offset, hTopY + heightToScale(current), pos.Y.Offset)
 	end
 	if bestLine then
 		local pos = bestLine.Position
-		bestLine.Position = UDim2.new(pos.X.Scale, pos.X.Offset, heightToScale(best), pos.Y.Offset)
+		bestLine.Position = UDim2.new(pos.X.Scale, pos.X.Offset, bTopY + heightToScale(best), pos.Y.Offset)
 	end
+	-- 字体颜色跟随高度：0km → 白，中点 → 黄，400km → 红
+	if hudCurH then hudCurH.TextColor3 = heightColor(current) end
+	if hudMaxH then hudMaxH.TextColor3 = heightColor(displayWorldBest or best) end
 end
 
 local function updateShopButtons()
 	-- 刷新商店按钮可用状态（简化：当前未装备的下一档可买）
 	-- 无列表 UI 时跳过
 end
+
+-- NeedMoney：按发射表预设顺序只显示下一笔购买还差多少钱；重生达标提醒
+local function updateNeedMoney()
+	if not needMoney then return end
+	local data = needMoneyData or shopData
+	local money = needMoneyMoney or 0
+	local items = {
+		{ kind = "rocket", id = 2 }, { kind = "fuel", tier = 2 },
+		{ kind = "rocket", id = 3 }, { kind = "rocket", id = 4 },
+		{ kind = "fuel", tier = 3 }, { kind = "rocket", id = 5 },
+		{ kind = "rocket", id = 14 }, { kind = "rocket", id = 15 },
+		{ kind = "rocket", id = 6 }, { kind = "rocket", id = 7 },
+		{ kind = "fuel", tier = 4 }, { kind = "rocket", id = 8 },
+		{ kind = "fuel", tier = 5 }, { kind = "rocket", id = 9 },
+		{ kind = "fuel", tier = 6 }, { kind = "fuel", tier = 7 },
+		{ kind = "rocket", id = 10 },
+	}
+	local function rocketItemName(id)
+		if id == 14 then return "Rocket STS Lv6" end
+		if id == 15 then return "Rocket STS Lv7" end
+		if id <= 5 then return string.format("Rocket STS Lv%d", id) end
+		return string.format("Rocket SLS Lv%d", id - 5)
+	end
+	local parts = {}
+	local affordable = false
+	if data then
+		local curFuel = tonumber(data.fuelId) or 1
+		local nextRocket = tonumber(data.nextRocketId)
+		local price, itemName
+		local isTypeBuy = false
+		-- 2026-11-29：优先推荐新火箭——当前是 STS 分支档(14/15)时改推 SLS：
+		-- 未买型号 → 推买 SLS 型号（价格 rocketTypePrice[2]）；已买 → 推 SLS 自己轨道的下一档。
+		if nextRocket == 14 or nextRocket == 15 then
+			if not data.ownSls then
+				price = data.slsTypePrice
+				itemName = "Rocket SLS (new model)"
+				isTypeBuy = true
+			elseif data.nextSlsId then
+				price = data.nextSlsPrice
+				itemName = rocketItemName(data.nextSlsId)
+				isTypeBuy = true   -- 其他型号轨道，服务端没下发它的下一档推力，不拼效果值
+			end
+		end
+		for _, it in ipairs(items) do
+			if price then break end
+			if it.kind == "rocket" then
+				-- 火箭取服务端算好的“当前型号下一档”（含老火箭额外分支 14/15）
+				if nextRocket and it.id == nextRocket then
+					price = data.nextRocketPrice
+					itemName = rocketItemName(it.id)
+					break
+				end
+			elseif it.tier > curFuel then
+				price = data.fuelPrices and data.fuelPrices[it.tier]
+				itemName = string.format("Fuel Lv%d", it.tier)
+				break
+			end
+		end
+		if price and price > 0 then
+			-- 2026-11-30：所需金币处显示升级后提供的推力/燃料（绝对值+增量）；买新型号不参与
+			if not isTypeBuy then
+				if itemName:find("Rocket", 1, true) then
+					local tn, tc = tonumber(data.thrustNext), tonumber(data.thrustCur)
+					if tn and tc then
+						itemName = string.format("%s  %sN (+%s)", itemName, formatInt(tn * 1e6), formatInt((tn - tc) * 1e6))
+					end
+				elseif itemName:find("Fuel", 1, true) then
+					local fn, fc = tonumber(data.fuelTimeNext), tonumber(data.fuelTimeCur)
+					if fn and fc then
+						itemName = string.format("%s  %ss (+%ss)", itemName, formatDec(fn, 1), formatDec(fn - fc, 1))
+					end
+				end
+			end
+			local need = math.max(0, price - money)
+			if need <= 0 then affordable = true end
+			if need > 0 then
+				parts[#parts + 1] = string.format("Need $%s more for %s", formatInt(math.floor(need + 0.5)), itemName)
+			else
+				parts[#parts + 1] = itemName .. " ready"
+			end
+		end
+	end
+	if data and data.rebirthNextLevel and needMoneyLevel >= data.rebirthNextLevel then
+		parts[#parts + 1] = "Rebirth ready"
+	end
+	needMoney.Text = table.concat(parts, "  |  ")
+	-- 2026-11-30：可购买时变色提醒（默认白/原色，够钱变绿）
+	needMoney.TextColor3 = affordable and Color3.fromRGB(80, 255, 120) or (needMoneyBaseColor or Color3.fromRGB(255, 255, 255))
+end
+-- 2026-11-30：实时跟随当前金币（每 0.25s 重算一次还差多少）
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		pcall(updateNeedMoney)
+	end
+end)
 
 -- ---------- 服务端广播 ----------
 -- 声明放回调之前：OnClientEvent 闭包才能读到同一局部变量（此前声明在脚本末尾，
@@ -1502,6 +1813,51 @@ local receivedAny = false
 local hudAccelSm = nil   -- v6.36：客户端显示层加速度低通缓存——服务端已平滑的 accelMs 到渲染
 -- 仍可能因帧率/网络抖动闪跳，显示端再叠一层低通，数字平滑滑动不闪（突变仍即时跟随）
 local lastRebirthExpMult = 1   -- v6.31：缓存 init 广播的重生经验倍率，供 MultiplierLabel 第二行显示
+
+-- ---------- 撞击金币飘字（世界空间，锚在火箭上，不随风飘走） ----------
+local TweenService = game:GetService("TweenService")
+local function spawnCoinPopup(amount)
+	local rk = M.followRocket
+	if not rk or not pg then return end
+	local part = rk.PrimaryPart
+	if not part then
+		for _, d in ipairs(rk:GetDescendants()) do
+			if d:IsA("BasePart") and (not part or d.Position.Y < part.Position.Y) then
+				part = d
+			end
+		end
+	end
+	if not part then return end
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "HitCoinPopup"
+	bb.Adornee = part
+	bb.Size = UDim2.fromOffset(170, 46)
+	bb.StudsOffset = Vector3.new(math.random(-4, 4), 4, math.random(-2, 2))
+	bb.AlwaysOnTop = true
+	bb.MaxDistance = 600
+	bb.Parent = workspace
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = "+" .. formatDec(amount or 1, 2)
+	lbl.TextColor3 = Color3.fromRGB(255, 210, 70)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextScaled = true
+	lbl.TextStrokeTransparency = 0.25
+	lbl.Parent = bb
+	local start = bb.StudsOffset
+	TweenService:Create(bb, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		StudsOffset = start + Vector3.new(0, 10, 0),
+	}):Play()
+	TweenService:Create(lbl, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TextTransparency = 1,
+		TextStrokeTransparency = 1,
+	}):Play()
+	task.delay(0.9, function()
+		if bb and bb.Parent then bb:Destroy() end
+	end)
+end
+
 NotifyEvent.OnClientEvent:Connect(function(data)
 	receivedAny = true
 	local t = data.type
@@ -1509,15 +1865,20 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		lastRebirthExpMult = data.rebirthExpMult or 1
 		updateMoney(data.money)
 		updateLevel(data.level, data.exp, data.levelNeed)
+		displayWorldBest = data.bestHeight or 0
+		if hudMaxH then setText(hudMaxH, "Max " .. fmtHeight(displayWorldBest)) end
 		updateHeight(0, data.bestHeight)
 		updateShopButtons()
 		if updateShop then updateShop(data) end   -- v6.30：刷新商店商品选择/价格（Fuel/Trust）
+		needMoneyData = data
+		needMoneyMoney = data.money or 0
+		needMoneyLevel = data.level or 1
+		updateNeedMoney()
 		updateRebirthPanel(data)   -- v6.31：init 也刷新重生面板（打开前先就绪，避免文本默认）
 		if data.launchMin and data.launchMax then
 			launchMin = data.launchMin
 			launchMax = data.launchMax
-			coeff = launchMin
-			updateChargeBar()
+			resetChargeState()
 		end
 		-- v7.x：发射倒计时与蓄力节奏（经 init 广播从 Config 下发，参照 launchCoeff* 覆盖方式；默认 5s/100tick）
 		if data.launchCountdownSeconds and data.launchCountdownSeconds > 0 then
@@ -1528,6 +1889,8 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		end
 	elseif t == "money" then
 		updateMoney(data.money)
+		needMoneyMoney = data.money or 0
+		updateNeedMoney()
 	elseif t == "flying_start" then
 		curScaleStudsPerKm = data.scaleStudsPerKm or curScaleStudsPerKm   -- studs↔m 换算以服务端下发 scale 为准
 		-- v45：服务端下发的 5 阶段高度覆盖默认值（高度条均分映射用）
@@ -1537,6 +1900,7 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		displayWorldBest = data.bestHeight or 0
 		hudRangeH = math.max(hudRangeH, data.worldBest or 0)   -- v6.26：进度条分母同步世界纪录（不设上限）
 		setText(hudMaxH, "Max " .. fmtHeight(displayWorldBest))
+		if hudMaxH then hudMaxH.TextColor3 = heightColor(displayWorldBest) end
 		-- v6.31：MultiplierLabel 拆两行——第一行等级倍率（等级提供），第二行重生倍率（重生提供）
 		-- v9.31：倍率千分位逗号分隔
 		setText(hudMult, string.format("Level x%s\nRebirth x%s", formatDec(data.mult or 1, 2), formatDec(lastRebirthExpMult or 1, 2)))
@@ -1544,7 +1908,7 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		setText(hudCurS, "0.00 m/s")
 		hudAccelSm = nil   -- v6.36：起飞重置显示层低通缓存
 		setText(hudAddS, "+0.00 m/s²")
-		setText(hudAddM, "+0.00")
+		setText(hudAddM, "+0")
 		updateFuel(data.fuelTotal or 0, data.fuelTotal or 0)   -- v3：起飞时燃料满
 		M.flyingState = true
 		-- v3：相机已随 boarding 跟随火箭，飞行中保持同一视角（不额外运镜）
@@ -1567,15 +1931,19 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		-- v9：飞行中 AddMoney 只记录应得累计（data.coin），不实时入账 money；结算时才一次性入账显示
 		-- v9.7：双段显示——前段 +当前收益（当前高度累计应得 data.coin，单调递增不来回闪烁），后段 ×当前倍率（coinMult）
 		-- v9.31：收益与倍率千分位逗号分隔
-		setText(hudAddM, string.format("+%s ×%s", formatDec(data.coin or 0, 2), formatDec(data.coinMult or 1, 2)))
+		setText(hudAddM, string.format("+%s ×%s", formatInt(math.floor((data.coin or 0) + 0.5)), formatDec(data.coinMult or 1, 2)))
 		updateLevel(data.level or 0, data.levelExp or 0, data.levelNeed or 0)
+		if data.level and data.level ~= needMoneyLevel then
+			needMoneyLevel = data.level
+			updateNeedMoney()
+		end
 		updateFuel(data.fuelTotal or 0, data.fuelLeft or 0)   -- v3：剩余燃料实时更新
 		hudRangeH = math.max(hudRangeH, data.worldBest or 0)   -- v6.26：世界纪录突破时进度条分母同步扩大（不设上限）
-		updateHeight(data.height, data.bestHeight or 0)
 		if data.bestHeight and data.bestHeight > displayWorldBest then
 			displayWorldBest = data.bestHeight
 			setText(hudMaxH, "Max " .. fmtHeight(displayWorldBest))
 		end
+		updateHeight(data.height, data.bestHeight or 0)
 	elseif t == "fueltank" then
 		-- vFueltank2：命中燃料罐 → 即时刷新燃料条（服务端 hud 广播也会刷新，此处立即反馈）+ 弹出 "+Xs 燃料" 提示
 		-- vFueltank4：服务端 fueltank 事件同时下发 fuelTime / fuelTotal，旧代码只读 fuelTotal → 拿到 nil 当成 0 总量，燃料条被清空
@@ -1608,6 +1976,7 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 			end)
 		end
 	elseif t == "hit" then
+		if data.hp then rsOnHit() end
 		-- v5.3 修复：原 setText(hudCurS,"碰撞减速!") 会被每帧 hud 广播覆盖（hud 每帧重写速度值），
 		--       减速文字几乎不可见；改为全部走 SubSpeed 多行扣速显示，与减速数值合并为一行
 		-- v5.4：loss 原为服务端内部 studs/s，与 HUD speedMs(m/s) 口径不一致 → 服务端新增
@@ -1651,27 +2020,51 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		end
 		-- v9.31：障碍加币千分位逗号分隔
 		pushObstacleMoney(string.format("+%s", formatDec(data.amount or 1, 2)))
+		spawnCoinPopup(data.amount or 1)
 	elseif t == "need_rocket" then
 		setText(hudAddM, string.format("Next stage needs rocket tier %d", data.need))
 		task.delay(3, function() setText(hudAddM, "") end)
 	elseif t == "settle" then
 		flightConfirmed = true   -- v3 修复：结算广播也视为确认（迟到确认不再触发回退）
-		M.flyingState = false
+		-- 2026-11-29：只要还没传送回去就保持飞行状态（坠落期间 FlyingFrame 不切大厅）
 		boardActive = false   -- v3 复查：结算后清除登机标志
 		if M.followRocket and type(M.destroyVisualProxy) == "function" then M.destroyVisualProxy(M.followRocket) end   -- v45：Flight 未就绪时不再抛 nil 中断结算后续更新
 		if type(M.stopCameraFollow) == "function" then
-			M.stopCameraFollow()   -- 飞行结束：恢复默认相机（v6.31.1 防御式调用）
+			-- 2026-11-29：结算后先让火箭自由坠落（相机继续跟随），等角色被传送（位置跳变）
+			-- 或超过 fallSeconds+1.5 后再切回角色视角；不黑屏、不冻结
+			local fallS = tonumber(data.fallSeconds) or 1.8
+			if (tonumber(data.fallSeconds) or 0) > 0 and type(M.startDriveFall) == "function" then
+				-- 旧流程：结算后独立坠落一段
+				M.startDriveFall(data.fallAccelStuds or 10)
+			elseif type(M.stopDriveKeepCamera) == "function" then
+				-- 2026-11-30：新流程坠落已在飞行阶段完成，结算即停驱动/传送
+				M.stopDriveKeepCamera()
+			end
+			task.spawn(function()
+				-- 2026-11-30：坠落期间角色焊接在火箭上会跟着下降，旧的 30 studs 跳变检测会把坠落误判成传送，
+				-- 导致 UI/相机提前切大厅。改为等满 fallSeconds（服务端坠完才传送）再切。
+				task.wait(fallS + 0.1)
+				if type(M.stopDriveKeepCamera) == "function" then M.stopDriveKeepCamera() end
+				if type(M.stopCameraFollow) == "function" then M.stopCameraFollow(true) end
+				-- 传送完成、视角切回角色后才真正回大厅
+				M.flyingState = false
+				setState("lobby")
+			end)
 		else
 			forceRestoreCamera()
+			M.flyingState = false
+			setState("lobby")
 		end
 		updateMoney(data.money)
+		-- 2026-11-30：结算后立刻用新金币重算所需金额（此前要等下一条 money 广播）
+		if data.money then needMoneyMoney = data.money end
+		updateNeedMoney()
 		updateLevel(data.level, data.levelExp, data.levelNeed)
 		updateHeight(data.height, data.bestHeight)
-		setText(hudAddM, string.format("+%s coins", formatDec(data.coin or 0, 2)))
-		task.delay(2.5, function() setText(hudAddM, "") end)
+		-- 2026-11-29：结算不再在 AddMoney 里写“+X coins”，飞行结束直接清空
+		setText(hudAddM, "")
 		clearSubSpeed()   -- v5.3：结算清空扣速行，随 FlyingFrame 一并隐藏
 		clearObstacleMoney()   -- v6.31：结算清空撞击加币行
-		setState("lobby")
 	elseif t == "deboarded" then
 		-- 服务端确认脱离（飞行中/登机中）：恢复默认相机并回大厅
 		deboardLocally()
@@ -1691,10 +2084,9 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		if type(data.zoom) == "table" then M._zoomCfg = data.zoom end
 		M.flyingState = false
 		resetLaunchState()
-		coeff = launchMin
-		updateChargeBar()
 		setState("boarding")
 		M.followRocket = data.rocket
+		rsBuild(data.rocket)
 		-- v28.11 登机相机防御：Flight 未装配/未注册时不再崩（定位后保留，作为装配体检）
 		-- v45：Flight 模块可能还在加载（它内部会等 RocketVisualEvent，最多 10s），
 		-- 这时登机拿不到 startCameraFollow → 相机不跟随。改成“稍后重试”，拿到再接管。
@@ -1716,8 +2108,11 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		autoReady = true     -- v3 复查：AUTO 等待登机完成
 	elseif t == "board_fail" then
 		-- 登机被拒（火箭归属不匹配）：仅短暂提示，不切换界面
-		boardActive = false
-		M.followRocket = nil
+		-- 已经在登机/飞行中时收到旧/迟到的拒绝广播不能拆相机（否则飞行中相机回到角色，用户看到的“相机原地不动/距离不对”）
+		if not boardActive and not M.flyingState then
+			boardActive = false
+			M.followRocket = nil
+		end
 		if not autoOn then   -- v5：AUTO 重试期间（机库搬运/状态未就绪）不刷提示行，防刷屏
 			setText(hudAddM, data.reason or "Cannot board")
 			task.delay(2, function() setText(hudAddM, "") end)

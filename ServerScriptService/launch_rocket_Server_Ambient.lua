@@ -149,6 +149,7 @@ end
 
 -- ==================== 火箭数据（随机取某个玩家） ====================
 local function thrustAt(id)
+	if id and Config.rocketExtraThrust and Config.rocketExtraThrust[id] ~= nil then return Config.rocketExtraThrust[id] end
 	if id and Config.rocketThrust[id] ~= nil then return Config.rocketThrust[id] end
 	if id and Config.rocketThrust11_13 then return Config.rocketThrust11_13[id - 10] end
 	return 0.18
@@ -298,15 +299,19 @@ local function launchParams(data)
 	-- B方案：对称分段减速（与 Server_Flight/Client_AmbientFX 同源）
 	-- vMax>GATE 时四段：加速低速段 → 加速高速段(直线至 vMax) → 减速高速段 → 慢飘段；
 	-- vMax≤GATE 时退化为旧两段（curveCoeff 高度）。
-	local aExp = Config.accelExponent or 3
-	local dExp = Config.decelExponent or 1.2
-	local dCoeff = Config.decelTimeCoeff or 1
+	-- 2026-11-29：曲线参数只取 modelCurves（按火箭型号）
+	local modelId = (Config.rocketModelByThrust and Config.rocketModelByThrust[data.rocketId]) or 1
+	local mc = (Config.modelCurves and Config.modelCurves[modelId]) or Config.modelCurves[1]
+	local aExp = mc.a or 2.5
+	local dExp = mc.d or 0.8
+	local dCoeff = mc.c or 1.1
+	local curveCoeff = 1 / (aExp + 1) + dCoeff / (dExp + 1)
 	local GATE = Config.gateSpeed / (Config.scaleStudsPerKm or 50)   -- 分界以 studs/s 计（200studs/s=4km/s），÷scale 回 km/s（内部 vMax/f.v 为 km/s 域）
 	local quad = vMax > GATE
 	local height, quadP
 	if quad then
-		local pa = Config.accelHighRatio
-		local pd = Config.decelHighRatio
+		local pa = mc.pa or 0.4
+		local pd = mc.pd or 0.25
 		local kv = vMax - GATE
 		-- v4.1：与 Server_Flight 同源的 sv 平滑（余量 0~2 km/s 内高速段从 0 长出）
 		local sv = 1
@@ -331,7 +336,7 @@ local function launchParams(data)
 		}
 	else
 		local accelWeight = (1 / (aExp + 1)) / (1 / (aExp + 1) + dCoeff / (dExp + 1))
-		height = thrust * fuelTime * fuelTime * Config.curveCoeff
+		height = thrust * fuelTime * fuelTime * curveCoeff
 		quadP = nil
 	end
 	return {
@@ -342,8 +347,8 @@ local function launchParams(data)
 		quad = quad,           -- B方案：四段模式标记
 		quadP = quadP,         -- B方案：四段派生参数（quad=false 时 nil）
 		gateSpeed = GATE,      -- B方案：广播给客户端复刻用
-		accelHighRatio = Config.accelHighRatio,
-		decelHighRatio = Config.decelHighRatio,
+		accelHighRatio = mc.pa or 0.4,
+		decelHighRatio = mc.pd or 0.25,
 		accelExponent = aExp,
 		decelExponent = dExp,
 		decelTimeCoeff = dCoeff,

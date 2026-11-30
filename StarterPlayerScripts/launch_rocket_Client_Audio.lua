@@ -31,21 +31,23 @@ local AUDIO = {
 -- 如果“5”出现在音频 0.3s 处，就把这里改成 0.3 对齐。
 local COUNTDOWN_OFFSET = 0
 
--- ---------- 音量配置 ----------
+-- ---------- 音量配置（按素材实测 PlaybackLoudness 归一化：Volume=1 时峰值 → 目标响度） ----------
+-- 实测峰值（Volume=1）：bgm 108 / engine 255 / wind 499 / click 44 / hit 131 / cloud 384 / fuel 350 / moveTap 178 / moveHold 115 / countdown 735 / detach 106
 local VOLUME = {
-	bgm      = 0.45,   -- 大厅正常音量
-	bgmDuck  = 0.22,   -- 飞行中压低音量（突出引擎声）
-	engine   = 1.2,    -- 引擎声（v-next：0.8→1.2，起飞段更容易听见）
-	engineFloor = 0.5, -- 引擎声音量下限：起飞瞬间速度≈0（加速段 p^3），不设下限等于没有起飞声
-	wind     = 0.35,   -- 风声基础音量（偏小；实际音量 = base × clamp(speed/vMax, 0, 1) 随速度减弱）
-	click    = 0.6,
-	hit      = 0.65,   -- 3 声部重叠，单声部压低
-	cloud    = 0.8,    -- 2 声部重叠
-	fuel     = 0.85,
-	moveTap  = 0.6,
-	moveHold = 0.35,
-	countdown = 0.8,
-	detach   = 0.8,
+	bgm      = 0.50,   -- → ~54
+	bgmDuck  = 0.18,   -- 飞行中压低
+	engine   = 2.20,   -- → ~560（循环底噪）
+	engineFloor = 0.9, -- 起飞瞬间速度≈0 时的音量下限
+	wind     = 0.90,   -- → ~450（×速度比例）
+	click    = 4.00,   -- → ~176（素材本身很轻）
+	hit      = 6.00,   -- → ~600+（素材很轻，原来几乎听不见）
+	hitBody  = 2.20,   -- 撞击低频冲击层（撞云素材降速播放，0.5s 截断）
+	cloud    = 1.60,   -- → ~614
+	fuel     = 1.70,   -- → ~595
+	moveTap  = 2.00,   -- → ~356
+	moveHold = 2.60,   -- → ~300
+	countdown = 1.00,  -- → ~735（本身已大声）
+	detach   = 5.20,   -- → ~550（素材很轻）
 }
 
 -- ---------- 飞行阈值（服务端 flying_start 广播覆盖） ----------
@@ -138,6 +140,21 @@ local function makePool(id, vol, n)
 end
 -- 撞击 1.93s、命中冷却 0.3s：3 声部轮换，约 0.9s 才会复用第一声
 local playHit = makePool(AUDIO.hit, VOLUME.hit, 3)
+-- 撞击低频冲击层：撞云素材降速 + 截断 0.5s，补上“撞击感”（单靠 hit 素材很软）
+local hitBody = makeSound(AUDIO.cloud, false, VOLUME.hitBody)
+if hitBody then hitBody.PlaybackSpeed = 0.70 end
+local hitBodyTask = nil
+local function playHitBody()
+	if not hitBody then return end
+	hitBody:Stop()
+	hitBody.TimePosition = 0
+	hitBody:Play()
+	if hitBodyTask then pcall(task.cancel, hitBodyTask) end
+	hitBodyTask = task.delay(0.5, function()
+		hitBody:Stop()
+		hitBodyTask = nil
+	end)
+end
 -- 破云 5.0s：2 声部够用，叠太多会闷
 local playCloud = makePool(AUDIO.cloud, VOLUME.cloud, 2)
 
@@ -283,7 +300,9 @@ local function bindEvents()
 			elseif t == "hud" then
 				updateEngine(data)
 			elseif t == "hit" then
-				if data.cloud then playCloud() else playHit() end
+				-- 撞击：主声 + 低频冲击层（撞云/硬障碍统一用撞击声，云素材只留给 turbulence）
+				playHit()
+				playHitBody()
 			elseif t == "turbulence" then
 				playCloud()   -- 撞云（soft 分派表走 turbulence 事件）
 			elseif t == "fueltank" then

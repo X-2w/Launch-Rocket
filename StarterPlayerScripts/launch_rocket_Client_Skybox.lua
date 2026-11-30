@@ -319,6 +319,7 @@ local fadeActive = nil         -- 进行中渐变状态 { fadeFrom, fadeTo }（�
 local renderConn = nil         -- 盒子跟随相机的渲染连接
 local skyBox = nil             -- 常驻天空盒（六面薄板，{ part, offset, rot, texK, imgA, imgB } 列表）
 local lastReportedH = 0        -- 最近一次 hud 广播高度（km）；纯高度驱动渐变的输入（起飞/结束/脱舱时归 0）
+local settleToken = 0          -- 2026-11-30：settle 延迟恢复天空盒的令牌（新飞行/脱舱取消）
 
 local function setBoxPos(box, pos)
 	for _, p in ipairs(box) do
@@ -833,17 +834,35 @@ M.NotifyEvent.OnClientEvent:Connect(function(data)
 		return
 	end
 
-	-- 飞行结束（结算 / 脱舱回大厅）→ 销毁盒子恢复引擎天空；起飞也兜底复位一次
-	if t == "settle" or t == "deboarded" then
+	-- 飞行结束（结算 / 脱舱回大厅）→ 恢复引擎天空；起飞也兜底复位一次
+	-- 2026-11-30（用户要求）：settle 不能立即销毁天空盒——火箭还在坠落、相机还跟着，
+	-- 等 fallSeconds 坠完再恢复；deboarded 立即恢复。
+	if t == "deboarded" then
 		lastReportedH = 0
-		followRocket = nil   -- 清空火箭锚点（避免盒子残留跟随已失效火箭）
-		stopFade()           -- 销毁六面盒 + 断开 RenderStepped，大厅零盒，背景交还引擎 Lighting.Sky
+		followRocket = nil
+		stopFade()
 		currentTextures = nil
 		currentObj = nil
-		restoreObstacles()   -- 障碍渲染管理同步恢复
+		restoreObstacles()
+		return
+	end
+	if t == "settle" then
+		settleToken = (settleToken or 0) + 1
+		local tok = settleToken
+		local fallS = tonumber(data and data.fallSeconds) or 1.8
+		task.delay(fallS, function()
+			if tok ~= settleToken then return end
+			lastReportedH = 0
+			followRocket = nil
+			stopFade()
+			currentTextures = nil
+			currentObj = nil
+			restoreObstacles()
+		end)
 		return
 	end
 	if t == "flying_start" then
+		settleToken = (settleToken or 0) + 1
 		lastReportedH = 0
 		followRocket = nil
 		resetSkybox()        -- 起飞兜底：若残留天空贴图先切默认（盒子由后续 hud 在 0~10km 淡入）
