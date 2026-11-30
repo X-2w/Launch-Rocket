@@ -1,0 +1,334 @@
+-- ============================================================
+-- launch_rocket_Client_Audio.lua  （ModuleScript）  [新增音频模块]
+-- 功能：游戏音效与音乐
+--   BGM 全程循环（大厅/登机/飞行均播放，飞行中压低音量突出引擎声）
+--   按钮点击音（经 UI 模块 M.playClick 调用；未注册时静默跳过）
+--   撞击音（NotifyEvent hit 广播，软/硬障碍共用）
+--   风声：全程飞行播放（flying_start 启动，音量随速度减弱，飞行结束停止）
+--   引擎声：燃料中叠加播放；无燃料停止（统一引擎声，不区分发射段/飞行段）
+-- 放置：StarterPlayer > StarterPlayerScripts（与 Client_UI / Client_Flight 同目录）
+-- 装配：入口 Client_Main.lua require 本模块（UI 之后、Flight 之前/之后均可）
+-- 依赖：RocketVisualEvent（end 事件停止引擎声）/ NotifyEvent（flying_start/hud/hit）
+-- 跨模块共享（导出 M）：playClick / startFlightAudio / stopAllAudio / duckBgm / restoreBgm
+-- ============================================================
+
+-- ---------- 音效 ID 集中配置（换素材只改这里，服务端/UI 零改动） ----------
+local AUDIO = {
+	click      = 17208396156,     -- 所有可点击 UI（Roblox GUI Select）
+	hit        = 100073950138735, -- 撞击（Consume）
+	cloud      = 102316812497046, -- 破云（Tank-Firing）
+	fuel       = 15930291180,     -- 吃燃料罐（RobloxRetroSFX08）
+	moveTap    = 15675012262,     -- 单击左右（RobloxUIWhoosh04）
+	moveHold   = 15675021174,     -- 长按左右（RobloxUILoopAirWhooshes）
+	countdown  = 135238015720240, -- 发射倒计时 5→1
+	detach     = 97269197502860,  -- 火箭分离（Broken-recovery）
+	bgm        = 139992348741850, -- 背景音乐（全程循环）
+	engine     = 5199136449,      -- 火箭引擎声（燃料中叠加播放）
+	wind       = 107570305797094, -- 风声（全程飞行播放，Wind-Sound）
+}
+
+-- 倒计时音频 6.31s、倒计时 5s：从 0 开始播，起飞即停。
+-- 如果“5”出现在音频 0.3s 处，就把这里改成 0.3 对齐。
+local COUNTDOWN_OFFSET = 0
+
+-- ---------- 音量配置 ----------
+local VOLUME = {
+	bgm      = 0.45,   -- 大厅正常音量
+	bgmDuck  = 0.22,   -- 飞行中压低音量（突出引擎声）
+	engine   = 1.2,    -- 引擎声（v-next：0.8→1.2，起飞段更容易听见）
+	engineFloor = 0.5, -- 引擎声音量下限：起飞瞬间速度≈0（加速段 p^3），不设下限等于没有起飞声
+	wind     = 0.35,   -- 风声基础音量（偏小；实际音量 = base × clamp(speed/vMax, 0, 1) 随速度减弱）
+	click    = 0.6,
+	hit      = 0.65,   -- 3 声部重叠，单声部压低
+	cloud    = 0.8,    -- 2 声部重叠
+	fuel     = 0.85,
+	moveTap  = 0.6,
+	moveHold = 0.35,
+	countdown = 0.8,
+	detach   = 0.8,
+}
+
+-- ---------- 飞行阈值（服务端 flying_start 广播覆盖） ----------
+local vMax = 100   -- 理论最大速度（flying_start 广播覆盖）
+
+-- ============================================================
+-- 模块装配
+-- ============================================================
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+local player = Players.LocalPlayer
+
+local M = {}
+
+-- ---------- 火箭缩放（升级）联动 ----------
+-- 引擎声音量跟火箭视觉缩放绑定：小火箭（0.5）≈1.0，满级（1.0）≈1.35
+local UI = nil
+do
+	local m = script.Parent and script.Parent:FindFirstChild("launch_rocket_Client_UI")
+	if m then
+		local ok, mod = pcall(require, m)
+		if ok then UI = mod end
+	end
+end
+
+local engineMult = 1
+
+local function rocketVisualScale()
+	local rk = UI and UI.followRocket
+	if not rk and player then
+		-- 兜底：按 OwnerUserId 在 workspace 里找自己的火箭
+		for _, c in ipairs(workspace:GetDescendants()) do
+			if c:IsA("Model") and c:GetAttribute("OwnerUserId") == player.UserId
+				and c:GetAttribute("RocketBackground") ~= true then
+				rk = c
+				break
+			end
+		end
+	end
+	if not rk then return 1 end
+	local s = rk:GetAttribute("VisualScale")
+	return (type(s) == "number" and s > 0) and s or 1
+end
+
+local function refreshEngineMult()
+	engineMult = 0.65 + 0.7 * math.clamp(rocketVisualScale(), 0.3, 2)
+end
+
+-- ---------- Sound 工具 ----------
+local function makeSound(id, looped, volume)
+	local s = Instance.new("Sound")
+	s.SoundId = "rbxassetid://" .. tostring(id)
+	s.Looped = looped or false
+	s.Volume = volume or 0.5
+	s.Parent = SoundService
+	return s
+end
+
+-- ---------- BGM（全程循环，挂 SoundService 全局可听） ----------
+local bgm = makeSound(AUDIO.bgm, true, VOLUME.bgm)
+bgm:Play()
+
+local function duckBgm()
+	bgm.Volume = VOLUME.bgmDuck
+end
+local function restoreBgm()
+	bgm.Volume = VOLUME.bgm
+end
+
+-- ---------- 点击音 ----------
+local clickSound = makeSound(AUDIO.click, false, VOLUME.click)
+function M.playClick()
+	clickSound:Stop()
+	clickSound.TimePosition = 0
+	clickSound:Play()
+end
+
+-- ---------- 声部池：连续撞击重叠，不掐断上一声 ----------
+local function makePool(id, vol, n)
+	local pool = {}
+	for i = 1, n do pool[i] = makeSound(id, false, vol) end
+	local idx = 0
+	return function()
+		idx = idx % #pool + 1
+		local s = pool[idx]
+		s.TimePosition = 0
+		s:Play()
+	end
+end
+-- 撞击 1.93s、命中冷却 0.3s：3 声部轮换，约 0.9s 才会复用第一声
+local playHit = makePool(AUDIO.hit, VOLUME.hit, 3)
+-- 破云 5.0s：2 声部够用，叠太多会闷
+local playCloud = makePool(AUDIO.cloud, VOLUME.cloud, 2)
+
+-- ---------- 燃料罐 ----------
+local fuelSound = makeSound(AUDIO.fuel, false, VOLUME.fuel)
+local function playFuel()
+	fuelSound:Stop()
+	fuelSound.TimePosition = 0
+	fuelSound:Play()
+end
+
+-- ---------- 左右移动：单击 whoosh + 长按 loop ----------
+local moveTapSound = makeSound(AUDIO.moveTap, false, VOLUME.moveTap)
+local moveHoldSound = makeSound(AUDIO.moveHold, true, VOLUME.moveHold)
+function M.playMoveTap()
+	moveTapSound:Stop()
+	moveTapSound.TimePosition = 0
+	moveTapSound:Play()
+end
+function M.startMoveHold()
+	if not moveHoldSound.IsPlaying then
+		moveHoldSound:Play()
+	end
+end
+function M.stopMoveHold()
+	moveHoldSound:Stop()
+end
+
+-- ---------- 发射倒计时 ----------
+local countdownSound = makeSound(AUDIO.countdown, false, VOLUME.countdown)
+function M.startCountdown()
+	countdownSound:Stop()
+	countdownSound.TimePosition = COUNTDOWN_OFFSET
+	countdownSound:Play()
+end
+function M.stopCountdown()
+	countdownSound:Stop()
+end
+
+-- ---------- 火箭分离（只放 3 秒） ----------
+local detachSound = makeSound(AUDIO.detach, false, VOLUME.detach)
+local detachTask = nil
+local function playDetach()
+	detachSound:Stop()
+	detachSound.TimePosition = 0
+	detachSound:Play()
+	if detachTask then pcall(task.cancel, detachTask) end
+	detachTask = task.delay(3, function()
+		detachSound:Stop()
+		detachTask = nil
+	end)
+end
+local function stopDetach()
+	if detachTask then pcall(task.cancel, detachTask); detachTask = nil end
+	detachSound:Stop()
+end
+
+-- ---------- 飞行音效状态机 ----------
+-- 风声：全程飞行播放，音量随速度线性减弱（速度趋近 0 音量趋近 0），飞行结束停止
+-- 引擎声：燃料中播放；无燃料停止（不与风声互相替换，二者可叠加）
+local engineState = "idle"
+local engineLoop = nil   -- 引擎声循环（燃料中播放）
+local windLoop = nil     -- 风声循环（全程飞行播放）
+
+local function stopLoop(loop)
+	if loop then
+		loop:Stop()
+		loop:Destroy()
+	end
+	return nil
+end
+
+-- 启动风声（全程飞行）
+local function startWind()
+	if windLoop then return end
+	windLoop = makeSound(AUDIO.wind, true, VOLUME.wind)
+	windLoop:Play()
+end
+
+local function stopWind()
+	windLoop = stopLoop(windLoop)
+end
+
+-- 引擎声：燃料中播放
+local function startEngine()
+	if engineLoop then return end
+	engineLoop = makeSound(AUDIO.engine, true, VOLUME.engine * engineMult)
+	engineLoop:Play()
+end
+
+local function stopEngine()
+	engineLoop = stopLoop(engineLoop)
+end
+
+local function stopAllFlight()
+	stopWind()
+	stopEngine()
+	M.stopCountdown()
+	M.stopMoveHold()
+	stopDetach()
+	engineState = "idle"
+end
+
+-- 飞行中每帧（hud 广播驱动）更新音效
+-- 规则（与用户定义一致）：
+--   风声全程飞行播放：音量 = windBase × clamp(speed/vMax, 0, 1) 随速度减弱
+--   引擎声：fuelLeft > 0 播放，音量 = engineBase × clamp(speed/vMax, 0, 1) 全程随速度缩放；≤ 0 停止
+local function updateEngine(data)
+	if not data or not data.flying then
+		return
+	end
+	local fuelLeft = data.fuelLeft or 0
+	local speed = data.speed or 0
+	local ratio = math.clamp(speed / math.max(vMax, 1), 0, 1)
+
+	-- 风声：每帧更新音量（全程）
+	if windLoop then
+		windLoop.Volume = VOLUME.wind * ratio
+	end
+
+	-- 引擎声：燃料判定 + 音量随速度缩放（带下限，起飞瞬间速度≈0 也能听见；再乘火箭缩放倍率）
+	if fuelLeft <= 0 then
+		stopEngine()
+	elseif engineLoop then
+		engineLoop.Volume = VOLUME.engine * math.max(VOLUME.engineFloor, ratio) * engineMult
+	end
+end
+
+-- ---------- 事件绑定 ----------
+local function bindEvents()
+	-- NotifyEvent：flying_start（起飞，启动风声+引擎声）/ hud（每帧燃料/速度，驱动状态机）/ hit（撞击音）
+	local NotifyEvent = ReplicatedStorage:FindFirstChild("NotifyEvent")
+	if NotifyEvent then
+		NotifyEvent.OnClientEvent:Connect(function(data)
+			if not data or not data.type then return end
+			local t = data.type
+			if t == "flying_start" then
+				vMax = data.vMax or vMax
+				refreshEngineMult()   -- 按本枚火箭的缩放（升级）算引擎声倍率
+				startWind()
+				startEngine()
+				duckBgm()
+			elseif t == "hud" then
+				updateEngine(data)
+			elseif t == "hit" then
+				if data.cloud then playCloud() else playHit() end
+			elseif t == "turbulence" then
+				playCloud()   -- 撞云（soft 分派表走 turbulence 事件）
+			elseif t == "fueltank" then
+				playFuel()
+			end
+		end)
+	else
+		warn("[RocketIncremental] NotifyEvent not found: audio 模块跳过事件绑定")
+	end
+
+	-- RocketVisualEvent end：飞行结束，停风声/引擎，恢复 BGM（带等待循环，与 Client_Flight 装配时序一致）
+	local deadline = os.clock() + 10
+	local RocketVisualEvent = nil
+	while not RocketVisualEvent and os.clock() < deadline do
+		RocketVisualEvent = ReplicatedStorage:FindFirstChild("RocketVisualEvent")
+		if not RocketVisualEvent then task.wait(0.5) end
+	end
+	if RocketVisualEvent then
+		RocketVisualEvent.OnClientEvent:Connect(function(data)
+			if data and data.kind == "end" then
+				stopAllFlight()
+				restoreBgm()
+			elseif data and data.kind == "stage_detach" then
+				playDetach()
+			end
+		end)
+	else
+		warn("[RocketIncremental] 10s 内未找到 RocketVisualEvent：跳过飞行结束音效停止绑定")
+	end
+
+	-- 兜底：NotifyEvent deboarded / settle 类型也可触发停止（RocketVisualEvent 已覆盖主要路径）
+end
+
+-- ---------- 供其他模块调用 ----------
+function M.startFlightAudio()
+	startWind()
+	startEngine()
+	duckBgm()
+end
+
+function M.stopAllAudio()
+	stopAllFlight()
+	restoreBgm()
+end
+
+bindEvents()
+
+return M
