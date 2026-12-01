@@ -293,21 +293,34 @@ local function hideLocalObstacle(ob)
 		end
 	end)
 end
+local lastHitCheck = 0
+local hitBoxCache = { size = nil, at = 0 }
 local function clientHitCheck(rocket)
 	if not HitEvent or not rocket or not rocket.Parent then return end
 	if obsBuilding then return end
+	local now = os.clock()
+	-- 2026-12-01：碰撞检测限 30Hz，且包围盒只每 0.25s 重算一次（原来每帧 GetBoundingBox 会卡）
+	if now - lastHitCheck < 0.033 then return end
+	lastHitCheck = now
 	if not obsList then
 		obsList = buildClientObstacleList()
 		obsCursor = 1
 		table.clear(obsHitAt)
 	end
 	if not obsList then return end
-	local ok, c, s = pcall(function()
-		local cc, ss = rocket:GetBoundingBox()
-		return cc, ss
-	end)
-	if not ok or not c then return end
-	local rc, rs = c.Position, s
+	local rc = rocket:GetPivot().Position
+	local rs = hitBoxCache.size
+	if not rs or now - hitBoxCache.at > 0.25 then
+		local ok, c, s = pcall(function() return rocket:GetBoundingBox() end)
+		if ok and c and s then
+			hitBoxCache.size = s
+			hitBoxCache.at = now
+			rs = s
+		end
+	end
+	if not rs then return end
+	-- 留 10% 余量，避免旋转后 AABB 变化导致漏判
+	rs = Vector3.new(rs.X * 1.1, rs.Y * 1.1, rs.Z * 1.1)
 	local rMinY, rMaxY = rc.Y - rs.Y * 0.5, rc.Y + rs.Y * 0.5
 	while obsCursor <= #obsList and obsList[obsCursor].maxY < rMinY do
 		obsCursor = obsCursor + 1
@@ -329,7 +342,11 @@ local function clientHitCheck(rocket)
 			obsHitAt[ob.inst] = now
 			ob.active = false
 			hideLocalObstacle(ob)
-			HitEvent:FireServer(ob.kind)
+			local hitPos
+			pcall(function()
+				hitPos = ob.inst:IsA("Model") and ob.inst:GetPivot().Position or ob.inst.Position
+			end)
+			HitEvent:FireServer(ob.kind, hitPos)
 		end
 	end
 end
@@ -404,11 +421,12 @@ local function resolveCameraPos(targetPos, desiredPos)
 	local unit = delta.Unit
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
+	-- 障碍物（云/气球/陨石…）整组不挡相机；原来只排除逐个撞到的，导致每帧射线扫 2000+ 件
+	local gen = workspace:FindFirstChild("GeneratedObstacles")
 	local ignore = {}
 	if M.followRocket then table.insert(ignore, M.followRocket) end
 	if player.Character then table.insert(ignore, player.Character) end
-	-- 障碍物（云/气球/陨石…）不挡相机，穿透继续找地形/建筑；否则擦身而过的云会把相机一路拉近
-	local gen = workspace:FindFirstChild("GeneratedObstacles")
+	if gen then table.insert(ignore, gen) end
 	local origin = targetPos
 	local remain = len
 	local traveled = 0
@@ -1181,24 +1199,10 @@ UserInputService.WindowFocusReleased:Connect(function()
 	stopHoldHeartbeat()
 end)
 
--- v7.0：三档分档按钮（StopEngine=滑行 / FullCharge=满速 / HalfCharge=匀速GATE），不再"点击即结束飞行"，档位随 StopEvent 上报服务端
-local fullBtn = M.findAny(M.flying, {"FullCharge", "Full"}, "TextButton")
-	or M.findAny(M.flying, {"FullCharge", "Full"}, "ImageButton")
-local halfBtn = M.findAny(M.flying, {"HalfCharge", "Half"}, "TextButton")
-	or M.findAny(M.flying, {"HalfCharge", "Half"}, "ImageButton")
+-- 2026-12-01：FullCharge/HalfCharge 三档按钮已废弃，客户端只保留 StopEngine（点击即结算）
 if stopBtn then
 	stopBtn.MouseButton1Click:Connect(function() -- v11: 停止引擎按钮恢复"点击即结束飞行"（不再切滑行档）
 		M.StopEvent:FireServer("end") end)
-end
-if fullBtn then
-	fullBtn.MouseButton1Click:Connect(function() M.StopEvent:FireServer("full") end)
-else
-	warn("[RocketIncremental] 未找到满速档按钮（候选：FullCharge/Full），满速档将无响应")
-end
-if halfBtn then
-	halfBtn.MouseButton1Click:Connect(function() M.StopEvent:FireServer("half") end)
-else
-	warn("[RocketIncremental] 未找到匀速档按钮（候选：HalfCharge/Half），匀速档将无响应")
 end
 
 -- ==================== 注册到 M 总线（供 Client_UI 广播回调延迟调用） ====================

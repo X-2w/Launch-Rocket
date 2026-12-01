@@ -14,13 +14,13 @@ Config.worldIndex = 1
 -- ==================== 火箭 1-10 ====================
 -- 推力：内部单位；价格：金币（型号1 初始免费）
 Config.rocketThrust = {0.100, 0.190, 0.3063, 0.400, 0.4712, 0.520, 0.6134, 0.800, 0.9084, 1.7610}
-Config.rocketPrice  = {0,     200,   1200,   4000,  10000,  15000,  17000,  38000,  47000,  90000}
+Config.rocketPrice  = {0,     200,   1450,   4000,  10000,  17000,  27000,  41000,  61000,  85000}
 -- 2026-11-12 世界1 单线 10 档：STS1-5 = 1-5，SLS1-5 = 6-10；第 6 档换模型
 Config.rocketModelByThrust = {1, 1, 1, 1, 1, 2, 2, 2, 2, 2}
 -- 2026-11-29 老火箭（STS）额外分支：STS6 = 0.55（略高于 SLS1 的 0.52）、STS7 = 0.66（略高于 SLS2 的 0.613）。
 -- 老火箭升到第 7 档就封顶；新火箭（SLS）还能升到 SLS5（1.761），几级之后反超。价格与 SLS1/SLS2 一致（玩家付差不多钱选路线）。
 Config.rocketExtraThrust = { [14] = 0.55, [15] = 0.66 }
-Config.rocketExtraPrice  = { [14] = 15000, [15] = 17000 }
+Config.rocketExtraPrice  = { [14] = 17000, [15] = 27000 }
 Config.rocketModelByThrust[14] = 1
 Config.rocketModelByThrust[15] = 1
 -- 每型号的推力档顺序：型号1（STS）1-5 + 14/15；型号2（SLS）6-10
@@ -29,7 +29,7 @@ Config.typeTiers = {
 	[2] = { 6, 7, 8, 9, 10 },
 }
 -- 火箭种类（模型）价格/名称：靠近其他玩家的机库火箭时购买用；1 号默认拥有
-Config.rocketTypePrice = { [1]=0, [2]=15000, [3]=8000, [4]=25000 }  -- 2026-11-30：SLS 型号价 = 与 SLS1 升级同档（15000），不再用旧的 2500
+Config.rocketTypePrice = { [1]=0, [2]=17000, [3]=0, [4]=0 }  -- 世界1只卖 STS/SLS；Starship/Saturn 世界2再配价
 Config.rocketTypeName  = { [1]="STS", [2]="SLS", [3]="Starship", [4]="Saturn" }
 -- 每模型飞行曲线（launchStats 读取；键 = 模型号）
 Config.modelCurves = {
@@ -43,7 +43,7 @@ Config.rocketPrice11_13  = {71200,  120100, 235300}
 -- ==================== 燃料 1-7 ====================
 -- 时间：基准秒；价格：金币（型号1 初始免费）
 Config.fuelTime = {6,   8,   9,   10,   11,   11.8, 12.6}
-Config.fuelPrice = {0,   600,   7000,  19000, 42000, 52000, 150000}
+Config.fuelPrice = {0,   800,   7500,  14000, 23000, 35000, 52000}
 -- 世界2+ 预留：游戏数据表 8/9/10 行未填燃烧时间/燃料价格，以下为旧预留值，待用户补齐后复核
 Config.fuelTime8_10 = {12.6, 12.6, 12.6}
 Config.fuelPrice8_10 = {0, 160500, 260000}
@@ -59,7 +59,7 @@ Config.levelMult = {
 	1, 1.06, 1.1236, 1.1910, 1.2625, 1.3382, 1.4185, 1.5036, 1.5938, 1.6895,
 }
 Config.levelExp = {
-	0, 2.9626, 88.0875, 185.1336, 504.4434, 1021.5269, 1817.2401, 2662.7453, 3712.6766, 5770.1602,
+	0, 2.9626, 88.0875, 185.1336, 504.4434, 1000, 1700, 2600, 3800, 5600,
 }
 Config.maxLevel = 10
 
@@ -172,8 +172,8 @@ Config.stageMaxHitsByModel = {
 Config.fueltankFuelBonus = {1, 1, 1, 1, 1}
 -- 2026-11-13：罐 = 燃料时间的 12% 且最低 1s，补到 400 studs/s（8 km/s），高于目标只加时间
 Config.fueltankFuelBonusPct = 0.12
--- 2026-11-30 分级燃料（折中）：分离后新的一级有自己的一段燃料预算；罐子效果按级衰减
-Config.fueltankFuelBonusPctByStage = { 0.12, 0.08, 0.05 }
+-- 2026-12-01 向 20 分钟靠：二级/三级罐子收益下调，压缩中后段单局高度
+Config.fueltankFuelBonusPctByStage = { 0.12, 0.06, 0.04 }
 Config.fuelStages = {
 	sharesByModel = { [1] = { 0.6, 0.4 }, [2] = { 0.5, 0.3, 0.2 } },
 	separateBonus = 1.5,   -- 分离后新级额外燃料时间（秒）
@@ -181,7 +181,7 @@ Config.fuelStages = {
 Config.fueltankFuelBonusMin = 1.0   -- 每罐至少 1 秒
 Config.fueltankRefillSpeedKmS = 8    -- 补到 400 studs/s（默认 50 studs/km = 8 km/s）
 -- 2026-11-29：燃料罐规则恢复为原来的（每罐 12%/最少1s、8秒重生、无每局总上限）；只保留“位置前移”。
-Config.fueltankRespawnTime = 8    -- vFueltank4：燃料罐命中后隐藏重生秒数（重生后重新参与碰撞检测）
+Config.fueltankRespawnTime = 10   -- vFueltank4：燃料罐命中后隐藏重生秒数（重生后重新参与碰撞检测）
 Config.obstacleHardReduction = {10, 15, 20, 25, 30}         -- 旧绝对扣速，保留作兼容；新代码走下方百分比
 -- 2026-11-13 最终撞击模型：当前速度 × 15% × 剩余级数系数（STS 0.60/0.80/1.00；SLS 0.40/0.60/0.80/1.00），夹 3%–15%
 Config.obstacleSlowPct = 0.12   -- 2026-11-29：15% → 12%（实测撞击次数超表 2 倍，降低单次减速）
@@ -299,8 +299,8 @@ Config.terrainGen = {
 	{ yMin = 12, yMax = 20, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 20, yMax = 48, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 48, yMax = 110, template = "Obstacles.Fueltank", weight = 2, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
-	{ yMin = 110, yMax = 220, template = "Obstacles.Fueltank", weight = 3, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
-	{ yMin = 220, yMax = 400, template = "Obstacles.Fueltank", weight = 4, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
+	{ yMin = 110, yMax = 220, template = "Obstacles.Fueltank", weight = 2, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
+	{ yMin = 220, yMax = 400, template = "Obstacles.Fueltank", weight = 3, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	{ yMin = 320, yMax = 400, template = "Obstacles.Fueltank", weight = 1, kMin = 0.9, kMax = 1.4, gap = 60, rMin = 50, rMax = 52, hb = 1 },
 	},
 }
@@ -376,7 +376,6 @@ Config.maxHeightKm = 400       -- 高度进度条分母，同时也是「到达�
 -- ==================== 场景 ====================
 Config.scaleStudsPerKm = 50     -- 3D 缩放：1km = 本值 studs；所有 studs↔m/km 换算一律由此派生，勿写死倍数
 Config.criticalFallSpeed = 80     -- v7.0：结束飞行临界下落速度（stud/s）——有燃料期间下落速度超过即结算
-Config.glideDrag         = 0.02   -- v7.0：滑行档速度惯性衰减比例（每秒 1-0.02×dt）
 Config.rocketSeatOffset = Vector3.new(0, 6, 0)   -- 玩家坐火箭上方偏移
 
 -- ==================== 相机缩放范围（玩家可控） ====================
@@ -395,9 +394,9 @@ Config.cameraZoom = {
 -- ==================== 重生（游戏数据 6cPlGU 临时数值） ====================
 -- requireLevel[i]：达成第 i 次重生所需达到的等级（1-based；重生到下一阶段前需满足）
 -- expMult / coinMult：重生 i 次后的经验/收益倍率（索引 = i+1；重生 0 次 = 1 倍）
--- maxRebirths：最大重生次数（表内 4 个阶段：15/30/60/100 级）
+-- maxRebirths：最大重生次数（世界1：实测 7–8 级通关，重生点下调到 5 级，两次都 5 级）
 Config.rebirth = {
-	requireLevel = { 10, 18 },
+	requireLevel = { 5, 5 },
 	expMult  = { 1, 2, 3 },
 	coinMult = { 1, 2, 3 },
 	maxRebirths = 2,

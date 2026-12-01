@@ -127,6 +127,26 @@ local function formatDec(v, dec)
 	local frac = string.format("%." .. (dec or 0) .. "f", intPart - math.floor(intPart))
 	return (neg and "-" or "") .. formatInt(intStr) .. frac:sub(2)
 end
+-- 货币/经验单位：>=1000 按 K/M/B 缩写（1K=1e3、1M=1e6、1B=1e9），小于 1000 按 dec 位小数
+local function formatUnit(v, dec)
+	v = tonumber(v) or 0
+	local neg = v < 0
+	local av = math.abs(v)
+	local suffix, scaled = "", av
+	if av >= 1e9 then suffix, scaled = "B", av / 1e9
+	elseif av >= 1e6 then suffix, scaled = "M", av / 1e6
+	elseif av >= 1e3 then suffix, scaled = "K", av / 1e3
+	end
+	local s
+	if suffix == "" then
+		s = formatDec(av, dec or 0)
+	elseif dec then
+		s = string.format("%." .. tostring(dec) .. "f", scaled)
+	else
+		s = (string.format("%.1f", scaled):gsub("%.0$", ""))
+	end
+	return (neg and "-" or "") .. s .. suffix
+end
 
 -- ---------- 状态切换（v3 修复：三个状态容器多别名兜底，命名不一致仍能切 Visible；缺失时 warn 提示控件名） ----------
 local lobby   = findAny(root, {"LobbyFrame", "Lobby", "大厅"})
@@ -523,8 +543,23 @@ local needMoney = findAny(root, {"NeedMoney"}, "TextLabel") or find(root, "NeedM
 local needMoneyBaseColor = needMoney and needMoney.TextColor3 or Color3.fromRGB(255, 255, 255)
 if needMoney then needMoney.TextScaled = true end
 local needMoneyMoney = 0
+local currentRunCoin = 0   -- 2026-12-01：本局实时累计金币，用于差额实时递减
 local needMoneyLevel = 1
 local needMoneyData = nil
+-- 2026-12-01：购买失败时在 NeedMoney 上临时显示原因（钱不够），避免“点了没反应”
+local needMoneyFlashText = nil
+local needMoneyFlashUntil = 0
+local needMoneyFlashColor = nil
+local function notify(text, secs, color)
+	if not needMoney then return end
+	needMoneyFlashText = tostring(text or "")
+	needMoneyFlashUntil = os.clock() + (secs or 3)
+	needMoneyFlashColor = color or Color3.fromRGB(255, 230, 120)
+	needMoney.Text = needMoneyFlashText
+	needMoney.TextColor3 = needMoneyFlashColor
+	needMoney.TextStrokeTransparency = 0
+	needMoney.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+end
 
 -- ---------- 撞击扣速显示（修改稿：控件命名改为 SpeedLossLabel，替代原 SubjectSpeed/SubSpeed；多行滚动，最多3行、超出移除最旧、每条1秒后消失） ----------
 local subSpeed = findAny(flying, {"SpeedLossLabel", "SubjectSpeed", "SubSpeed", "SpeedLoss", "SubLabel", "扣速"}, "TextLabel")
@@ -588,68 +623,13 @@ local function clearSubSpeed()
 	refreshSubSpeed()
 end
 
--- ---------- 撞击加币显示（v6.31：新组件 ObstacleMoney，与 SpeedLossLabel 同级；样式同 SpeedLossLabel 多行滚动，最多3行、每条1.8秒后消失） ----------
-local obstacleMoney = findAny(flying, {"ObstacleMoney", "ObstacleCoin", "BumpMoney", "障碍奖励", "撞币"}, "TextLabel")
+-- 2026-12-01：设计里预放的 ObstacleMoney 静态行不启用，运行时移除；改用世界空间飘字。
+local designedObstacleMoney = findAny(flying, {"ObstacleMoney", "ObstacleCoin", "BumpMoney", "障碍奖励", "撞币"}, "TextLabel")
 	or findAny(flying, {"ObstacleMoney", "ObstacleCoin", "BumpMoney", "障碍奖励", "撞币"})
--- 命中 Label / 未命中则新建分支（金色文字，放在扣速行下方，不重叠）
-if not obstacleMoney then
-	obstacleMoney = Instance.new("TextLabel")
-	obstacleMoney.Name = "ObstacleMoney"
-	obstacleMoney.Size = UDim2.new(1, 0, 0, 24)
-	obstacleMoney.BackgroundTransparency = 1
-	obstacleMoney.Text = ""
-	obstacleMoney.TextColor3 = Color3.new(1, 0.84, 0.2)
-	obstacleMoney.TextStrokeTransparency = 0.5
-	obstacleMoney.Font = Enum.Font.GothamBold
-	obstacleMoney.TextSize = 16
-	obstacleMoney.TextWrapped = true
-	obstacleMoney.AnchorPoint = Vector2.new(0.5, 0)
-	if subSpeed then
-		obstacleMoney.Position = UDim2.new(subSpeed.Position.X.Scale, subSpeed.Position.X.Offset,
-			subSpeed.Position.Y.Scale, subSpeed.Position.Y.Offset + 30)
-	elseif hudAddM then
-		obstacleMoney.Position = UDim2.new(hudAddM.Position.X.Scale, hudAddM.Position.X.Offset,
-			hudAddM.Position.Y.Scale, hudAddM.Position.Y.Offset + 60)
-	else
-		obstacleMoney.Position = UDim2.new(0.5, 0, 0.82, 0)
-	end
-	obstacleMoney.Parent = flying
-	obstacleMoney.Visible = false
-end
-if obstacleMoney then obstacleMoney.Visible = false end   -- v6.31：初始隐藏，撞击前不露出
-local obstacleLines = {}   -- 每条 { id = 序号, text = 文本 }
-local obstacleSeq = 0
-local function refreshObstacleMoney()
-	if not obstacleMoney then return end
-	local parts = {}
-	for _, rec in ipairs(obstacleLines) do
-		table.insert(parts, rec.text)
-	end
-	setText(obstacleMoney, table.concat(parts, "\n"))
-	obstacleMoney.Visible = (#parts > 0)
-end
-local function pushObstacleMoney(text)
-	obstacleSeq += 1
-	local id = obstacleSeq
-	table.insert(obstacleLines, { id = id, text = text })
-	if #obstacleLines > 3 then table.remove(obstacleLines, 1) end
-	refreshObstacleMoney()
-	-- v6.31：提示保留 1.8s，与扣速行一致
-	task.delay(1.8, function()
-		for i, rec in ipairs(obstacleLines) do
-			if rec.id == id then
-				table.remove(obstacleLines, i)
-				refreshObstacleMoney()
-				break
-			end
-		end
-	end)
-end
--- v6.31：状态切换时清空撞击加币记录（防下一轮飞行残留旧加币行）
-local function clearObstacleMoney()
-	obstacleLines = {}
-	refreshObstacleMoney()
-end
+if designedObstacleMoney then designedObstacleMoney:Destroy() end
+local function refreshObstacleMoney() end
+local function pushObstacleMoney() end
+local function clearObstacleMoney() end
 
 -- ---------- 燃料倒计时（设计文档：FuelProcess > FuelBG(背景层) > FuelArea(Frame, ClipDescendants=true) > FuelFill(进度条) + Time(TextLabel, 原 FuelTime，不加秒单位)） ----------
 -- FuelArea 是背景/裁剪容器（不调尺寸），真正被调尺寸的是其子节点 FuelFill（Yscale 0-1）
@@ -1266,8 +1246,8 @@ if shopBtn and shopPanel then
 		-- v7.8：数值外显——>=1000 走千分位整数（推力 N），小数值走原小数位（燃料吨）
 		local function fmtVal(v)
 			if type(v) ~= "number" then return fmtPrice(v) end
-			if v >= 1000 then return formatInt(v) end
-			return fmtPrice(v)
+			-- 2026-12-01：非“增加金币”的数值统一用普通单位，保留2位小数（不再用千分位）
+			return formatUnit(v, 2)
 		end
 		-- 数据刷新：price=商品价格；before/after=当前型号→下一型号外显数值（燃料吨 / 推力牛）
 		-- v7.9：燃料项支持吨后追加燃烧秒（curExtra/nextExtra，如 "45s"），推力项不传保持原样
@@ -1277,7 +1257,7 @@ if shopBtn and shopPanel then
 				if ex and ex ~= "" then s = s .. " / " .. ex end
 				return s
 			end
-			if price then setText(price, priceVal and fmtPrice(priceVal) or "MAX") end
+			if price then setText(price, priceVal and formatUnit(priceVal, 2) or "MAX") end
 			if before then setText(before, fmtWith(curVal, curExtra)) end
 			if after then
 				if nextVal then setText(after, fmtWith(nextVal, nextExtra))
@@ -1297,10 +1277,36 @@ if shopBtn and shopPanel then
 			kind = kind or "fuel"
 			-- v7.6：已达上限直接忽略点击
 			if kind == "rocket" then
-				if shopData and shopData.nextRocketId == nil then return end
+				if shopData and shopData.nextRocketId == nil then
+					notify("Rocket already at max tier", 3, Color3.fromRGB(255, 90, 90))
+					return
+				end
 			else
 				local curId = shopData and shopData.fuelId
-				if curId and maxFuel and curId >= maxFuel then return end
+				if curId and maxFuel and curId >= maxFuel then
+					notify("Fuel already at max tier", 3, Color3.fromRGB(255, 90, 90))
+					return
+				end
+			end
+			-- 2026-12-01：钱不够时直接给红字提示（之前服务端拒绝但商店里没有任何反馈）
+			local price, label
+			if shopData then
+				if kind == "fuel" then
+					price = tonumber(shopData.nextFuelPrice)
+					label = shopData.nextFuelId and string.format("Fuel Lv%d", shopData.nextFuelId) or "Fuel"
+				else
+					price = tonumber(shopData.nextRocketPrice)
+					local rid = tonumber(shopData.nextRocketId)
+					if rid == 14 then label = "Rocket STS Lv6"
+					elseif rid == 15 then label = "Rocket STS Lv7"
+					elseif rid and rid <= 5 then label = string.format("Rocket STS Lv%d", rid)
+					elseif rid then label = string.format("Rocket SLS Lv%d", rid - 5)
+					else label = "Rocket" end
+				end
+			end
+			if price and needMoneyMoney < price and needMoney then
+				notify(string.format("Not enough coins: need $%s more for %s", formatUnit(price - needMoneyMoney, 2), label), 2.5, Color3.fromRGB(255, 90, 90))
+				return
 			end
 			BuyEvent:FireServer(kind)
 		end)
@@ -1323,13 +1329,13 @@ if shopBtn and shopPanel then
 		shopData = data   -- v7.6：缓存 init 数据（fuelId/rocketId），供上限判断与 Buy 文本刷新
 		if data.maxFuel then maxFuel = data.maxFuel end
 		if data.maxRocket then maxRocket = data.maxRocket end
-		-- v7.8：商店改为展示"表现数据"——燃料按吨（燃料秒×消耗率/1000）、推力按 N（MN 原值×1e6）
-		local burnT = (data.fuelBurnRateKgPerSec or 0) / 1000
-		if fuelItem then fuelItem.refresh(
-			(data.fuelTimeCur or 0) * burnT, (data.fuelTimeNext or 0) * burnT, data.nextFuelPrice, " t",
-			string.format("%ss", fmtPrice(data.fuelTimeCur or 0)),
-			string.format("%ss", fmtPrice(data.fuelTimeNext or 0))
-			) end
+		-- 2026-12-01：燃料只显示吨数（当前吨→下一档吨），不再混秒；满级时下一档传 nil 显示 MAX
+		local burnT = (data.fuelBurnRateKgPerSec or 20) / 1000
+		if fuelItem then
+			local curT = data.fuelTimeCur and (data.fuelTimeCur * burnT) or nil
+			local nextT = data.fuelTimeNext and (data.fuelTimeNext * burnT) or nil
+			fuelItem.refresh(curT, nextT, data.nextFuelPrice, " t")
+		end
 		if thrustItem then thrustItem.refresh((data.thrustCur or 0) * 1e6, (data.thrustNext or 0) * 1e6, data.nextRocketPrice, " N") end
 		-- v7.6：init 刷新后同步 Buy 文本（当前选中项已达上限→MAX）
 		updateBuyText(shopSel.currentKind == "thrust" and "rocket" or shopSel.currentKind or "fuel")
@@ -1398,12 +1404,14 @@ local function updateRebirthPanel(data)
 			rebirthAfter = findAny(rebirthChange, {"After", "AfterText", "AfterLabel", "AfterValue", "后", "后值", "新"}, "TextLabel")
 				or findAny(rebirthChange, {"After", "AfterText", "AfterLabel", "AfterValue", "后", "后值", "新"})
 		end
-		-- 文档：Change>Before/After 显示重生前后倍率（Before=当前阶段，After=下一阶段）
-		-- v9.31：倍率千分位逗号分隔
-		if rebirthBefore then setText(rebirthBefore, "x" .. formatDec(expMult, 2)) end
+		-- 文档：Change>Before/After 显示重生前后倍率（经验和金币都要写清）
+		if rebirthBefore then
+			setText(rebirthBefore, string.format("Exp x%.2f  Coin x%.2f", expMult, coinMult))
+		end
 		if rebirthAfter then
-			if data.rebirthNextExpMult then
-				setText(rebirthAfter, "x" .. formatDec(data.rebirthNextExpMult, 2))
+			local nextE, nextC = data.rebirthNextExpMult, data.rebirthNextCoinMult
+			if nextE or nextC then
+				setText(rebirthAfter, string.format("Exp x%.2f  Coin x%.2f", nextE or expMult, nextC or coinMult))
 			else
 				setText(rebirthAfter, "MAX")
 			end
@@ -1472,15 +1480,19 @@ if not autoBtn then
 	warn("[RocketIncremental] AUTO button not found (candidates: AUTO/Auto/自动/AutoButton/AutoFly/Auto Flight/自动飞行; location: LobbyFrame or UI root), AUTO disabled")
 end
 
--- 定位玩家自己的火箭：workspace 内带 OwnerUserId 属性且非背景火箭的 Model
+-- 定位玩家自己的火箭：按 RocketId（型号号，越大越新）取最高；同型号只有一枚
 local function findMyRocket()
+	local best, bestScore = nil, -1
 	for _, c in ipairs(workspace:GetDescendants()) do
 		if c:IsA("Model") and c:GetAttribute("OwnerUserId") == player.UserId
 			and c:GetAttribute("RocketBackground") ~= true then
-			return c
+			local id = tonumber(c:GetAttribute("RocketId")) or 0
+			if id > bestScore then
+				best, bestScore = c, id
+			end
 		end
 	end
-	return nil
+	return best
 end
 
 -- 自动走到火箭旁（水平偏移 4 studs；12 秒超时；AUTO 关闭立即打断行走）
@@ -1626,31 +1638,22 @@ end
 local function round2(x)
 	return math.floor((x or 0) * 100 + 0.5) / 100
 end
--- 高度统一格式化：<1000m（<1km）显示 "xx.xxm"，≥1000m 显示 "xx.xxkm"（入参为 km）
--- v9.31：千分位（km 一般 <1000 无逗号；studs 大数值在 fmtHeightBoth 中千分位）
+-- 高度显示：米为默认单位（整数+千分位），达到 1,000,000m 后改千米（2位小数+千分位）
 local function fmtHeight(km)
 	km = km or 0
-	if km < 1 then
-		return string.format("%.2fm", km * 1000)
+	local m = km * 1000
+	if m >= 1e6 then
+		return formatDec(km, 2) .. " km"
 	end
-	return formatDec(km, 2) .. "km"
+	return formatInt(math.floor(m + 0.5)) .. " m"
 end
--- v6.17 临时双单位：km/m + studs 同时显示
--- v6.24：可选第三参 velStuds=真实爬升速度（studs/s，服务端 realSpeedStuds），跟在 studs 高度后面
--- v6.25：studs 一律由服务端按 Config.scaleStudsPerKm 换算后广播（heightStuds），客户端不再硬编码 100
--- v9.31：studs 与 studs/s 均千分位逗号分隔
+-- 高度只显示单一单位，不再附带括号/studs
 local function fmtHeightBoth(km, studs, velStuds)
-	km = km or 0
-	studs = studs or 0
-	local s = fmtHeight(km) .. " (" .. formatInt(math.floor((studs or 0) + 0.5)) .. " studs"
-	if velStuds then
-		s = s .. string.format(", %s studs/s", formatInt(math.floor((velStuds or 0) + 0.5)))
-	end
-	return s .. ")"
+	return fmtHeight(km)
 end
 
 local function updateMoney(m)
-	setText(moneyLabel, formatInt(math.floor((m or 0) + 0.5)))   -- 2026-11-30：金币不保留两位小数
+	setText(moneyLabel, formatUnit(m or 0, 2))   -- 2026-12-01：普通货币单位保留2位小数
 end
 
 local function updateLevel(level, exp, need)
@@ -1662,14 +1665,14 @@ local function updateLevel(level, exp, need)
 	end
 	-- v3.5：经验条文字两位小数（round2 口径与服务端实时到账一致，不再 floor 取整）
 	-- v9.31：经验/需求值千分位逗号分隔
-	if levelExp then setText(levelExp, string.format("%s / %s", formatDec(round2(exp or 0), 2), formatDec(round2(need or 0), 2))) end
+	if levelExp then setText(levelExp, string.format("%s / %s", formatUnit(round2(exp or 0), 2), formatUnit(round2(need or 0), 2))) end
 end
 
 -- 燃料倒计时（设计文档）：FuelArea 为背景/裁剪容器，不调其尺寸；只调其子节点 FuelFill 的 Yscale 0-1；Time 文本不加秒单位
 local function updateFuel(total, left)
 	local p = (total and total > 0) and math.clamp((left or 0) / total, 0, 1) or 0
 	if fuelFill then fuelFill.Size = UDim2.new(1, 0, p, 0) end
-	if fuelTimeLabel then setText(fuelTimeLabel, formatDec(math.max(0, left or 0), 1) .. "s") end
+	if fuelTimeLabel then setText(fuelTimeLabel, formatDec(math.max(0, left or 0), 2) .. "s") end
 end
 
 -- v6.26：进度条分母不再每帧硬编码 400——初值对齐 Config.worldBestHeight=400，
@@ -1710,93 +1713,82 @@ local function updateShopButtons()
 	-- 无列表 UI 时跳过
 end
 
--- NeedMoney：按发射表预设顺序只显示下一笔购买还差多少钱；重生达标提醒
+-- NeedMoney：始终推荐买火箭（SLS 新型号/下一档），不推荐燃料/推力升级，不推荐 STS6/7
+local function rocketItemName(id)
+	if id == 14 then return "Rocket STS Lv6" end
+	if id == 15 then return "Rocket STS Lv7" end
+	if id <= 5 then return string.format("Rocket STS Lv%d", id) end
+	return string.format("Rocket SLS Lv%d", id - 5)
+end
 local function updateNeedMoney()
 	if not needMoney then return end
+	if needMoneyFlashText and os.clock() < needMoneyFlashUntil then
+		needMoney.Text = needMoneyFlashText
+		needMoney.TextColor3 = needMoneyFlashColor or Color3.fromRGB(255, 90, 90)
+		needMoney.TextStrokeTransparency = 0
+		needMoney.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+		return
+	end
 	local data = needMoneyData or shopData
-	local money = needMoneyMoney or 0
-	local items = {
-		{ kind = "rocket", id = 2 }, { kind = "fuel", tier = 2 },
-		{ kind = "rocket", id = 3 }, { kind = "rocket", id = 4 },
-		{ kind = "fuel", tier = 3 }, { kind = "rocket", id = 5 },
-		{ kind = "rocket", id = 14 }, { kind = "rocket", id = 15 },
-		{ kind = "rocket", id = 6 }, { kind = "rocket", id = 7 },
-		{ kind = "fuel", tier = 4 }, { kind = "rocket", id = 8 },
-		{ kind = "fuel", tier = 5 }, { kind = "rocket", id = 9 },
-		{ kind = "fuel", tier = 6 }, { kind = "fuel", tier = 7 },
-		{ kind = "rocket", id = 10 },
-	}
-	local function rocketItemName(id)
-		if id == 14 then return "Rocket STS Lv6" end
-		if id == 15 then return "Rocket STS Lv7" end
-		if id <= 5 then return string.format("Rocket STS Lv%d", id) end
-		return string.format("Rocket SLS Lv%d", id - 5)
+	local money = (needMoneyMoney or 0) + (currentRunCoin or 0)
+	if not data then
+		needMoney.Text = ""
+		return
 	end
+	local candidates = {}
+	local function addCandidate(p, n)
+		p = tonumber(p)
+		if p and p > 0 then table.insert(candidates, { price = p, name = n }) end
+	end
+	-- 所有花钱项都要进候选，按价格从低到高；只排除 STS6/7（14/15）这两个老火箭重叠型号
+	local fn = tonumber(data.nextFuelId)
+	if fn and tonumber(data.nextFuelPrice) then
+		addCandidate(data.nextFuelPrice, string.format("Fuel Lv%d", fn))
+	end
+	local nr = tonumber(data.nextRocketId)
+	if nr and nr ~= 14 and nr ~= 15 then
+		addCandidate(data.nextRocketPrice, rocketItemName(nr))
+	end
+	-- 新火箭线：未买 SLS → SLS 新型号；已买 → SLS 下一档
+	if not data.ownSls then
+		addCandidate(data.slsTypePrice, "Rocket SLS (new model)")
+	elseif tonumber(data.nextSlsId) then
+		local nid = tonumber(data.nextSlsId)
+		addCandidate(data.nextSlsPrice, rocketItemName(nid))
+	end
+	-- 用户要求：只显示一项，按价格从低到高排队；买完后下一项自然接上
+	table.sort(candidates, function(a, b) return a.price < b.price end)
 	local parts = {}
+	local price, itemName
+	if candidates[1] then
+		price = candidates[1].price
+		itemName = candidates[1].name
+	end
 	local affordable = false
-	if data then
-		local curFuel = tonumber(data.fuelId) or 1
-		local nextRocket = tonumber(data.nextRocketId)
-		local price, itemName
-		local isTypeBuy = false
-		-- 2026-11-29：优先推荐新火箭——当前是 STS 分支档(14/15)时改推 SLS：
-		-- 未买型号 → 推买 SLS 型号（价格 rocketTypePrice[2]）；已买 → 推 SLS 自己轨道的下一档。
-		if nextRocket == 14 or nextRocket == 15 then
-			if not data.ownSls then
-				price = data.slsTypePrice
-				itemName = "Rocket SLS (new model)"
-				isTypeBuy = true
-			elseif data.nextSlsId then
-				price = data.nextSlsPrice
-				itemName = rocketItemName(data.nextSlsId)
-				isTypeBuy = true   -- 其他型号轨道，服务端没下发它的下一档推力，不拼效果值
-			end
-		end
-		for _, it in ipairs(items) do
-			if price then break end
-			if it.kind == "rocket" then
-				-- 火箭取服务端算好的“当前型号下一档”（含老火箭额外分支 14/15）
-				if nextRocket and it.id == nextRocket then
-					price = data.nextRocketPrice
-					itemName = rocketItemName(it.id)
-					break
-				end
-			elseif it.tier > curFuel then
-				price = data.fuelPrices and data.fuelPrices[it.tier]
-				itemName = string.format("Fuel Lv%d", it.tier)
-				break
-			end
-		end
-		if price and price > 0 then
-			-- 2026-11-30：所需金币处显示升级后提供的推力/燃料（绝对值+增量）；买新型号不参与
-			if not isTypeBuy then
-				if itemName:find("Rocket", 1, true) then
-					local tn, tc = tonumber(data.thrustNext), tonumber(data.thrustCur)
-					if tn and tc then
-						itemName = string.format("%s  %sN (+%s)", itemName, formatInt(tn * 1e6), formatInt((tn - tc) * 1e6))
-					end
-				elseif itemName:find("Fuel", 1, true) then
-					local fn, fc = tonumber(data.fuelTimeNext), tonumber(data.fuelTimeCur)
-					if fn and fc then
-						itemName = string.format("%s  %ss (+%ss)", itemName, formatDec(fn, 1), formatDec(fn - fc, 1))
-					end
-				end
-			end
-			local need = math.max(0, price - money)
-			if need <= 0 then affordable = true end
-			if need > 0 then
-				parts[#parts + 1] = string.format("Need $%s more for %s", formatInt(math.floor(need + 0.5)), itemName)
-			else
-				parts[#parts + 1] = itemName .. " ready"
-			end
+	if price and price > 0 then
+		local need = math.max(0, price - money)
+		affordable = need <= 0
+		if affordable then
+			parts[#parts + 1] = string.format("You can buy %s", itemName)
+		else
+			parts[#parts + 1] = string.format("Need $%s more to buy %s", formatUnit(need, 2), itemName)
 		end
 	end
-	if data and data.rebirthNextLevel and needMoneyLevel >= data.rebirthNextLevel then
+	if data.rebirthNextLevel and needMoneyLevel >= data.rebirthNextLevel then
 		parts[#parts + 1] = "Rebirth ready"
 	end
+	needMoney.RichText = false
 	needMoney.Text = table.concat(parts, "  |  ")
-	-- 2026-11-30：可购买时变色提醒（默认白/原色，够钱变绿）
-	needMoney.TextColor3 = affordable and Color3.fromRGB(80, 255, 120) or (needMoneyBaseColor or Color3.fromRGB(255, 255, 255))
+	if price and price > 0 then
+		local green = Color3.fromRGB(80, 255, 120)
+		local gold = Color3.fromRGB(255, 200, 60)
+		needMoney.TextColor3 = affordable and green or gold
+		needMoney.TextStrokeTransparency = 0
+		needMoney.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	else
+		needMoney.TextColor3 = needMoneyBaseColor or Color3.fromRGB(255, 255, 255)
+		needMoney.TextStrokeTransparency = 1
+	end
 end
 -- 2026-11-30：实时跟随当前金币（每 0.25s 重算一次还差多少）
 task.spawn(function()
@@ -1814,24 +1806,37 @@ local hudAccelSm = nil   -- v6.36：客户端显示层加速度低通缓存—�
 -- 仍可能因帧率/网络抖动闪跳，显示端再叠一层低通，数字平滑滑动不闪（突变仍即时跟随）
 local lastRebirthExpMult = 1   -- v6.31：缓存 init 广播的重生经验倍率，供 MultiplierLabel 第二行显示
 
--- ---------- 撞击金币飘字（世界空间，锚在火箭上，不随风飘走） ----------
+-- ---------- 世界空间飘字（撞击金币 / 燃料时间，锚在命中点） ----------
 local TweenService = game:GetService("TweenService")
-local function spawnCoinPopup(amount)
-	local rk = M.followRocket
-	if not rk or not pg then return end
-	local part = rk.PrimaryPart
-	if not part then
-		for _, d in ipairs(rk:GetDescendants()) do
-			if d:IsA("BasePart") and (not part or d.Position.Y < part.Position.Y) then
-				part = d
+local function spawnWorldPopup(pos, text, color)
+	local anchor, temp
+	if typeof(pos) == "Vector3" then
+		temp = Instance.new("Part")
+		temp.Name = "WorldPopupAnchor"
+		temp.Anchored = true
+		temp.CanCollide = false
+		temp.CanTouch = false
+		temp.Transparency = 1
+		temp.Size = Vector3.new(0.2, 0.2, 0.2)
+		temp.Position = pos
+		temp.Parent = workspace
+		anchor = temp
+	elseif typeof(pos) == "Instance" then
+		anchor = pos
+	else
+		local rk = M.followRocket
+		anchor = rk and rk.PrimaryPart
+		if not anchor and rk then
+			for _, d in ipairs(rk:GetDescendants()) do
+				if d:IsA("BasePart") then anchor = d; break end
 			end
 		end
 	end
-	if not part then return end
+	if not anchor then return end
 	local bb = Instance.new("BillboardGui")
-	bb.Name = "HitCoinPopup"
-	bb.Adornee = part
-	bb.Size = UDim2.fromOffset(170, 46)
+	bb.Name = "WorldPopup"
+	bb.Adornee = anchor
+	bb.Size = UDim2.fromOffset(190, 46)
 	bb.StudsOffset = Vector3.new(math.random(-4, 4), 4, math.random(-2, 2))
 	bb.AlwaysOnTop = true
 	bb.MaxDistance = 600
@@ -1839,8 +1844,8 @@ local function spawnCoinPopup(amount)
 	local lbl = Instance.new("TextLabel")
 	lbl.Size = UDim2.fromScale(1, 1)
 	lbl.BackgroundTransparency = 1
-	lbl.Text = "+" .. formatDec(amount or 1, 2)
-	lbl.TextColor3 = Color3.fromRGB(255, 210, 70)
+	lbl.Text = text
+	lbl.TextColor3 = color or Color3.fromRGB(255, 210, 70)
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextScaled = true
 	lbl.TextStrokeTransparency = 0.25
@@ -1855,7 +1860,14 @@ local function spawnCoinPopup(amount)
 	}):Play()
 	task.delay(0.9, function()
 		if bb and bb.Parent then bb:Destroy() end
+		if temp and temp.Parent then temp:Destroy() end
 	end)
+end
+local function spawnCoinPopup(amount, pos)
+	spawnWorldPopup(pos, "+" .. formatInt(amount or 1), Color3.fromRGB(255, 210, 70))
+end
+local function spawnFuelPopup(pos, seconds)
+	spawnWorldPopup(pos, "+" .. formatDec(seconds or 0, 2) .. "s fuel", Color3.fromRGB(120, 220, 255))
 end
 
 NotifyEvent.OnClientEvent:Connect(function(data)
@@ -1872,6 +1884,7 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		if updateShop then updateShop(data) end   -- v6.30：刷新商店商品选择/价格（Fuel/Trust）
 		needMoneyData = data
 		needMoneyMoney = data.money or 0
+		currentRunCoin = 0
 		needMoneyLevel = data.level or 1
 		updateNeedMoney()
 		updateRebirthPanel(data)   -- v6.31：init 也刷新重生面板（打开前先就绪，避免文本默认）
@@ -1890,12 +1903,14 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 	elseif t == "money" then
 		updateMoney(data.money)
 		needMoneyMoney = data.money or 0
+		currentRunCoin = 0
 		updateNeedMoney()
 	elseif t == "flying_start" then
 		curScaleStudsPerKm = data.scaleStudsPerKm or curScaleStudsPerKm   -- studs↔m 换算以服务端下发 scale 为准
 		-- v45：服务端下发的 5 阶段高度覆盖默认值（高度条均分映射用）
 		if type(data.stageHeights) == "table" and #data.stageHeights > 0 then STAGE_H = data.stageHeights end
 		flightConfirmed = true   -- v3 修复：起飞确认（收到 flying_start 即视为服务端确认起飞）
+		currentRunCoin = 0
 		setState("flying")       -- v-next：以服务端确认时刻为准切飞行 HUD（倒计时结束后才切）
 		displayWorldBest = data.bestHeight or 0
 		hudRangeH = math.max(hudRangeH, data.worldBest or 0)   -- v6.26：进度条分母同步世界纪录（不设上限）
@@ -1931,7 +1946,8 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		-- v9：飞行中 AddMoney 只记录应得累计（data.coin），不实时入账 money；结算时才一次性入账显示
 		-- v9.7：双段显示——前段 +当前收益（当前高度累计应得 data.coin，单调递增不来回闪烁），后段 ×当前倍率（coinMult）
 		-- v9.31：收益与倍率千分位逗号分隔
-		setText(hudAddM, string.format("+%s ×%s", formatInt(math.floor((data.coin or 0) + 0.5)), formatDec(data.coinMult or 1, 2)))
+		setText(hudAddM, string.format("+%s ×%s", formatInt(data.coin or 0), formatDec(data.coinMult or 1, 2)))
+		currentRunCoin = data.coin or 0
 		updateLevel(data.level or 0, data.levelExp or 0, data.levelNeed or 0)
 		if data.level and data.level ~= needMoneyLevel then
 			needMoneyLevel = data.level
@@ -1949,32 +1965,8 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		-- vFueltank4：服务端 fueltank 事件同时下发 fuelTime / fuelTotal，旧代码只读 fuelTotal → 拿到 nil 当成 0 总量，燃料条被清空
 		updateFuel(data.fuelTotal or data.fuelTime or 0, data.fuelLeft or 0)
 		local amt = data.amount or 0
-		if fuelProcess then
-			local tip = fuelProcess:FindFirstChild("FuelGainTip")
-			if not tip then
-				tip = Instance.new("TextLabel")
-				tip.Name = "FuelGainTip"
-				tip.Size = UDim2.new(1, 0, 0, 26)
-				tip.Position = UDim2.new(0, 0, -0.35, 0)
-				tip.BackgroundTransparency = 1
-				tip.TextColor3 = Color3.fromRGB(255, 200, 60)
-				tip.Font = Enum.Font.GothamBold
-				tip.TextScaled = true
-				tip.TextStrokeTransparency = 0.3
-				tip.ZIndex = 20
-				tip.Parent = fuelProcess
-			end
-			tip.Text = "+" .. formatDec(amt, 1) .. "s 燃料"
-			tip.TextTransparency = 0
-			local ts = game:GetService("TweenService")
-			task.spawn(function()
-				task.wait(1.2)
-				if tip and tip.Parent then
-					local tw = ts:Create(tip, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 1 })
-					tw:Play()
-				end
-			end)
-		end
+		-- 2026-12-01：命中点世界飘字（英文），不再用 HUD 静态行
+		spawnFuelPopup(data.pos, amt)
 	elseif t == "hit" then
 		if data.hp then rsOnHit() end
 		-- v5.3 修复：原 setText(hudCurS,"碰撞减速!") 会被每帧 hud 广播覆盖（hud 每帧重写速度值），
@@ -2012,15 +2004,8 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 			pushSubSpeed("Turbulence")
 		end
 	elseif t == "obstacle_money" then
-		-- v6.31：撞击障碍奖励即时弹出（ObstacleMoney），样式同 SpeedLossLabel；奖励并入结算 AddMoney 显示
-		if obstacleMoney and (not obstacleMoney.Parent or (flying and obstacleMoney.Parent ~= flying)) then
-			local found = findAny(flying, {"ObstacleMoney", "ObstacleCoin", "BumpMoney", "障碍奖励", "撞币"}, "TextLabel")
-			obstacleMoney = found or obstacleMoney
-			if obstacleMoney and not obstacleMoney.Parent and flying then obstacleMoney.Parent = flying end
-		end
-		-- v9.31：障碍加币千分位逗号分隔
-		pushObstacleMoney(string.format("+%s", formatDec(data.amount or 1, 2)))
-		spawnCoinPopup(data.amount or 1)
+		-- 2026-12-01：命中点世界飘字，金币用千分位逗号；设计里的静态 ObstacleMoney 行已移除
+		spawnCoinPopup(data.amount or 1, data.pos)
 	elseif t == "need_rocket" then
 		setText(hudAddM, string.format("Next stage needs rocket tier %d", data.need))
 		task.delay(3, function() setText(hudAddM, "") end)
@@ -2131,10 +2116,28 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 		warn("[RocketIncremental] [LaunchSite] " .. tostring(data.msg or "rocket arrived at launch pad"))
 	elseif t == "log" then
 		flightConfirmed = true   -- v3 修复：任意服务端 log 广播也视为确认（服务端已正常响应）
-		-- v7.6：服务端 log 文案直接显示到 HUD 提示行（金币不足/已达上限/重生拦截等购买失败原因对玩家可见）
+		-- 2026-12-01：所有服务端交互反馈统一显示到顶部 NeedMoney 通知栏，几秒后自动恢复所需金额
 		if data.msg then
-			setText(hudAddM, data.msg)
-			task.delay(2.5, function() setText(hudAddM, "") end)
+			local msg = tostring(data.msg)
+			local asciiOnly = true
+			for i = 1, #msg do
+				if string.byte(msg, i) > 127 then asciiOnly = false; break end
+			end
+			if asciiOnly and string.sub(msg, 1, 1) ~= "[" and not string.find(msg, "coeff=", 1, true) then
+				local low = string.lower(msg)
+				-- 正常购买/登机/搬运有视觉反馈，不占用通知栏；只提示失败/被拦截
+				local normal = string.sub(low, 1, 7) == "bought " or string.sub(low, 1, 8) == "boarded "
+					or string.sub(low, 1, 14) == "moving rocket " or string.sub(low, 1, 16) == "rebirth complete"
+				if not normal then
+					local color = Color3.fromRGB(255, 230, 120)
+					if string.find(low, "insufficient", 1, true) or string.find(low, "need ", 1, true) or string.find(low, "requires", 1, true)
+						or string.find(low, "cannot", 1, true) or string.find(low, "already", 1, true) or string.find(low, "max", 1, true)
+						or string.find(low, "invalid", 1, true) or string.find(low, "rejected", 1, true) or string.find(low, "lost", 1, true) then
+						color = Color3.fromRGB(255, 90, 90)
+					end
+					notify(msg, 3, color)
+				end
+			end
 		end
 	end
 end)

@@ -34,15 +34,15 @@ local COUNTDOWN_OFFSET = 0
 -- ---------- 音量配置（按素材实测 PlaybackLoudness 归一化：Volume=1 时峰值 → 目标响度） ----------
 -- 实测峰值（Volume=1）：bgm 108 / engine 255 / wind 499 / click 44 / hit 131 / cloud 384 / fuel 350 / moveTap 178 / moveHold 115 / countdown 735 / detach 106
 local VOLUME = {
-	bgm      = 0.50,   -- → ~54
-	bgmDuck  = 0.18,   -- 飞行中压低
+	bgm      = 1.00,   -- 2026-12-01：提高 BGM，原来 0.50 被引擎/撞击盖住
+	bgmDuck  = 0.45,   -- 飞行中压低（不再压到 0.18 几乎听不见）
 	engine   = 2.20,   -- → ~560（循环底噪）
 	engineFloor = 0.9, -- 起飞瞬间速度≈0 时的音量下限
 	wind     = 0.90,   -- → ~450（×速度比例）
 	click    = 4.00,   -- → ~176（素材本身很轻）
-	hit      = 6.00,   -- → ~600+（素材很轻，原来几乎听不见）
-	hitBody  = 2.20,   -- 撞击低频冲击层（撞云素材降速播放，0.5s 截断）
-	cloud    = 1.60,   -- → ~614
+	hit      = 9.00,   -- → ~900（再提高，撞击要能压过引擎）
+	hitBody  = 4.00,   -- 撞击低频冲击层（撞云素材降速播放，0.5s 截断）
+	cloud    = 2.00,   -- → ~768
 	fuel     = 1.70,   -- → ~595
 	moveTap  = 2.00,   -- → ~356
 	moveHold = 2.60,   -- → ~300
@@ -108,15 +108,41 @@ local function makeSound(id, looped, volume)
 end
 
 -- ---------- BGM（全程循环，挂 SoundService 全局可听） ----------
-local bgm = makeSound(AUDIO.bgm, true, VOLUME.bgm)
+local bgm = makeSound(AUDIO.bgm, false, VOLUME.bgm)
+bgm.TimePosition = 8   -- 跳过前 8 秒近乎无声的前奏
 bgm:Play()
+bgm.Ended:Connect(function()
+	bgm.TimePosition = 8
+	bgm:Play()
+end)
 
+local bgmFlight = false
+local bgmPulseUntil = 0
+local function bgmBaseVolume()
+	return bgmFlight and VOLUME.bgmDuck or VOLUME.bgm
+end
 local function duckBgm()
+	bgmFlight = true
 	bgm.Volume = VOLUME.bgmDuck
 end
 local function restoreBgm()
+	bgmFlight = false
 	bgm.Volume = VOLUME.bgm
 end
+-- 新音效出现时短暂压低 BGM，结束后回到当前基准（飞行中 = bgmDuck，平时 = bgm）
+local function pulseBgm(level, dur)
+	bgm.Volume = level
+	bgmPulseUntil = os.clock() + (dur or 0.6)
+end
+task.spawn(function()
+	while true do
+		task.wait(0.1)
+		if bgmPulseUntil > 0 and os.clock() >= bgmPulseUntil then
+			bgmPulseUntil = 0
+			bgm.Volume = bgmBaseVolume()
+		end
+	end
+end)
 
 -- ---------- 点击音 ----------
 local clickSound = makeSound(AUDIO.click, false, VOLUME.click)
@@ -157,6 +183,14 @@ local function playHitBody()
 end
 -- 破云 5.0s：2 声部够用，叠太多会闷
 local playCloud = makePool(AUDIO.cloud, VOLUME.cloud, 2)
+-- 发射冲击：云素材降速播放，补发射瞬间的低频（玩家和机器人共用）
+local launchBurst = makeSound(AUDIO.cloud, false, 2.20)
+launchBurst.PlaybackSpeed = 0.80
+local function playLaunchBurst()
+	launchBurst:Stop()
+	launchBurst.TimePosition = 0
+	launchBurst:Play()
+end
 
 -- ---------- 燃料罐 ----------
 local fuelSound = makeSound(AUDIO.fuel, false, VOLUME.fuel)
@@ -210,6 +244,45 @@ end
 local function stopDetach()
 	if detachTask then pcall(task.cancel, detachTask); detachTask = nil end
 	detachSound:Stop()
+end
+
+-- ---------- 无玩家台机器人：3D 引擎声 ----------
+local ambientEngines = {}
+local function playAmbientEngine(rocket)
+	if not rocket or ambientEngines[rocket] then return end
+	local part = rocket.PrimaryPart or rocket:FindFirstChildWhichIsA("BasePart")
+	if not part then return end
+	local s = Instance.new("Sound")
+	s.Name = "AmbientEngine"
+	s.SoundId = "rbxassetid://" .. tostring(AUDIO.engine)
+	s.Looped = true
+	s.Volume = 1.80
+	s.RollOffMode = Enum.RollOffMode.Inverse
+	s.RollOffMinDistance = 40
+	s.RollOffMaxDistance = 800
+	s.Parent = part
+	s:Play()
+	ambientEngines[rocket] = s
+	-- 起飞瞬间的 3D 冲击层（远处自动衰减）
+	local burst = Instance.new("Sound")
+	burst.Name = "AmbientLaunchBurst"
+	burst.SoundId = "rbxassetid://" .. tostring(AUDIO.cloud)
+	burst.Volume = 2.00
+	burst.PlaybackSpeed = 0.80
+	burst.RollOffMode = Enum.RollOffMode.Inverse
+	burst.RollOffMinDistance = 40
+	burst.RollOffMaxDistance = 800
+	burst.Parent = part
+	burst:Play()
+	task.delay(5, function() if burst then burst:Destroy() end end)
+end
+local function stopAmbientEngine(rocket)
+	local s = ambientEngines[rocket]
+	if s then
+		s:Stop()
+		s:Destroy()
+		ambientEngines[rocket] = nil
+	end
 end
 
 -- ---------- 飞行音效状态机 ----------
@@ -297,16 +370,21 @@ local function bindEvents()
 				startWind()
 				startEngine()
 				duckBgm()
+				playLaunchBurst()
+				pulseBgm(0.50, 1.0)
 			elseif t == "hud" then
 				updateEngine(data)
 			elseif t == "hit" then
 				-- 撞击：主声 + 低频冲击层（撞云/硬障碍统一用撞击声，云素材只留给 turbulence）
 				playHit()
 				playHitBody()
+				pulseBgm(0.28, 0.5)
 			elseif t == "turbulence" then
 				playCloud()   -- 撞云（soft 分派表走 turbulence 事件）
+				pulseBgm(0.35, 0.4)
 			elseif t == "fueltank" then
 				playFuel()
+				pulseBgm(0.38, 0.4)
 			end
 		end)
 	else
@@ -322,11 +400,19 @@ local function bindEvents()
 	end
 	if RocketVisualEvent then
 		RocketVisualEvent.OnClientEvent:Connect(function(data)
-			if data and data.kind == "end" then
+			local kind = data and data.kind
+			local rocket = data and data.rocket
+			if kind == "end" then
 				stopAllFlight()
 				restoreBgm()
-			elseif data and data.kind == "stage_detach" then
+			elseif kind == "stage_detach" then
 				playDetach()
+				pulseBgm(0.38, 0.8)
+			elseif kind == "ambient_launch" then
+				playAmbientEngine(rocket)
+				pulseBgm(0.50, 0.8)
+			elseif kind == "ambient_end" then
+				stopAmbientEngine(rocket)
 			end
 		end)
 	else

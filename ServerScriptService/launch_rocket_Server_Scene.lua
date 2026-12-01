@@ -23,6 +23,28 @@
 -- ==================== 模块导出表（跨模块共享总线，与 Server_Data 同源） ====================
 local M = require(script.Parent.launch_rocket_Server_Data)   -- 拿到数据模块导出表（RemoteEvent / profiles / getProfile / pushInit / save/load ...）
 local Config = require(script.Parent.launch_rocket_Config)
+-- 货币单位：>=1000 按 K/M/B 缩写（与客户端 MoneyLabel 同口径）
+local function formatMoneyUnit(v, dec)
+	v = tonumber(v) or 0
+	local neg = v < 0
+	local av = math.abs(v)
+	local suffix, scaled = "", av
+	if av >= 1e9 then suffix, scaled = "B", av / 1e9
+	elseif av >= 1e6 then suffix, scaled = "M", av / 1e6
+	elseif av >= 1e3 then suffix, scaled = "K", av / 1e3
+	end
+	local s
+	if suffix == "" then
+		local d = dec or 0
+		s = string.format("%." .. d .. "f", av)
+		if d == 0 then s = string.format("%d", math.floor(av + 0.5)) end
+	elseif dec then
+		s = string.format("%." .. tostring(dec) .. "f", scaled)
+	else
+		s = (string.format("%.1f", scaled):gsub("%.0$", ""))
+	end
+	return (neg and "-" or "") .. s .. suffix
+end
 -- ==================== 日志开关（v-logoff） ====================
 -- 默认关闭高频 [RocketDiag] 诊断日志（放置/搬运/instant/传送/PlayerAdded 等调试观察点），
 -- 保留 [RocketIncremental] 错误/回退告警。需要重新排查时把 ROCKET_DIAG_LOG 改回 true。
@@ -580,7 +602,7 @@ task.spawn(function()
 					if not atPad then
 						local okMove, reason = startLaunchMove(player, padIdx, rocket)
 						if okMove then
-							NotifyEvent:FireClient(player, { type = "log", msg = string.format("机库交互：火箭正在搬运至发射台（%g 秒）", Config.launchSite.moveDuration) })
+							NotifyEvent:FireClient(player, { type = "log", msg = string.format("Moving rocket to launch pad (%.1f s).", Config.launchSite.moveDuration) })
 						else
 							NotifyEvent:FireClient(player, { type = "board_fail", reason = reason or "火箭搬运失败" })
 							warn("[RocketIncremental][LaunchSite] 机库搬运被拒：" .. tostring(player.Name) .. " 原因=" .. tostring(reason))
@@ -600,13 +622,13 @@ task.spawn(function()
 			-- v7.4：随登机通知下发相机缩放配置（Config.cameraZoom 四值）——客户端不直接读
 			-- ServerScriptService（内容不复制到客户端，require 会无限挂起），改由服务端随事件下发
 			NotifyEvent:FireClient(player, { type = "boarding", rocket = rocket, zoom = Config.cameraZoom })
-			NotifyEvent:FireClient(player, { type = "log", msg = "登机成功，火箭=" .. rocket.Name })
+			NotifyEvent:FireClient(player, { type = "log", msg = "Boarded " .. rocket.Name .. "." })
 			-- v7.8：登机成功 → 信息牌状态刷新为 Boarding
 			pcall(function() if M.refreshPlayerInfo then M.refreshPlayerInfo() end end)
 		end)   -- pcall 结束
 		if not okB then
 			warn("[RocketIncremental] 登机处理异常: " .. tostring(errB))
-			NotifyEvent:FireClient(player, { type = "log", msg = "登机处理异常: " .. tostring(errB) })
+			NotifyEvent:FireClient(player, { type = "log", msg = "Boarding error: " .. tostring(errB) })
 		end
 	end
 	-- 统一绑定入口：既有实例 + 动态新实例都走这里。
@@ -717,8 +739,8 @@ local function ensureBuyPrompt(rocket)
 	-- 2026-11-30：购买提示里带上型号推力（N），方便和当前发射台火箭对比
 	local firstTier = Config.typeTiers and Config.typeTiers[typeId] and Config.typeTiers[typeId][1]
 	local thrustN = firstTier and Config.rocketThrust and Config.rocketThrust[firstTier]
-	local thrustStr = thrustN and string.format("  %.0fN", thrustN * 1e6) or ""
-	p.ObjectText = string.format("%s%s  $%d", typeName, thrustStr, price)
+	local thrustStr = thrustN and ("  " .. formatMoneyUnit(thrustN * 1e6, 2) .. "N") or ""
+	p.ObjectText = string.format("%s%s  $%s", typeName, thrustStr, formatMoneyUnit(price, 2))
 	p.MaxActivationDistance = 16
 	p.RequiresLineOfSight = false
 	p.HoldDuration = 0.2
@@ -2299,7 +2321,7 @@ local PLAYER_INFO_TEXT = {
 	{ key = "status",      names = { "Status", "StatusLabel", "State", "StateLabel", "PlayerStatus" }, fmt = function(profile) return "Status: " .. statusFor(profile) end },
 	{ key = "totalFlights", names = { "TotalFlights", "Flights", "FlightsLabel", "FlightLabel", "LaunchCount" }, fmt = function(profile) return "Flights: " .. formatInt(profile.totalFlights) end },
 	{ key = "totalHeight",  names = { "TotalHeight", "TotalDistance", "Distance", "Height", "TotalHeightLabel", "DistLabel" }, fmt = function(profile) return "Distance: " .. formatDec(profile.totalHeight, 2) .. " km" end },
-	{ key = "totalCoins",   names = { "TotalCoins", "TotalEarned", "Earned", "EarnedLabel", "CoinsLabel", "MoneyTotal" }, fmt = function(profile) return "Earned: $" .. formatDec(profile.totalCoins, 2) end },
+	{ key = "totalCoins",   names = { "TotalCoins", "TotalEarned", "Earned", "EarnedLabel", "CoinsLabel", "MoneyTotal" }, fmt = function(profile) return "Earned: $" .. formatMoneyUnit(profile.totalCoins, 2) end },
 	{ key = "rebirths",     names = { "Rebirths", "RebirthLabel", "RB" }, fmt = function(profile) return "Rebirths: " .. formatInt(profile.rebirths) end },
 	{ key = "bestHeight",   names = { "BestHeight", "Best", "BestLabel", "Record" }, fmt = function(profile) return "Best: " .. formatDec(profile.bestHeight, 2) .. " km" end },
 	-- v7.8：新增展示项——游玩时长 / 累计燃料吨数 / 表现推力 / 表现燃料（原"火箭阶段"型号位改为表现数值）

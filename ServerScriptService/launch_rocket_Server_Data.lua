@@ -19,6 +19,17 @@ local M = {}
 
 local Config = require(script.Parent.launch_rocket_Config)
 
+-- 服务端通知里的金币：普通单位，保留2位小数
+local function moneyStr(v)
+	v = tonumber(v) or 0
+	local av = math.abs(v)
+	local suffix, scaled = "", av
+	if av >= 1e9 then suffix, scaled = "B", av / 1e9
+	elseif av >= 1e6 then suffix, scaled = "M", av / 1e6
+	elseif av >= 1e3 then suffix, scaled = "K", av / 1e3 end
+	return (v < 0 and "-" or "") .. string.format("%.2f", scaled) .. suffix
+end
+
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -180,38 +191,6 @@ checkLevelUp = function(profile)
 	return leveled
 end
 
--- 2026-11-12：世界1 达到 10 级后自动重生（不靠玩家点按钮）
--- 重置等级/经验/金币；保留火箭档、燃料档、模型、记录；经验/金币 ×2
-M.tryAutoRebirth = function(player, profile)
-	local rb = Config.rebirth
-	if not rb then return false end
-	if (Config.currentWorld or 1) ~= 1 then return false end
-	local nextStage = (profile.rebirths or 0) + 1
-	local need = rb.requireLevel[nextStage]
-	if not need or profile.level < need then return false end
-	profile.rebirths = nextStage
-	profile.level = 1
-	profile.exp = 0
-	profile.money = 0
-	NotifyEvent:FireClient(player, {
-		type = "rebirthed",
-		rebirths = profile.rebirths,
-		level = profile.level,
-		exp = profile.exp,
-		money = profile.money,
-		levelNeed = Config.levelExp[math.min(profile.level + 1, Config.maxLevel)],
-		expMult = rb.expMult[math.min(nextStage + 1, #rb.expMult)],
-		coinMult = rb.coinMult[math.min(nextStage + 1, #rb.coinMult)],
-		rebirthNextExpMult = rb.expMult[nextStage + 2],
-		rebirthNextCoinMult = rb.coinMult[nextStage + 2],
-		rebirthMax = rb.maxRebirths or 0,
-		rebirthNextLevel = rb.requireLevel[nextStage + 1],
-	})
-	pushInit(player, profile)
-	if M.refreshHallRockets then M.refreshHallRockets(player) end
-	return true
-end
-
 -- ==================== 价格函数 ====================
 -- v3：按型号取价格（主表优先，超出主表读扩展表；扩展表缺失/为 nil 视为不可买）
 local function priceAt(list, ext, id)
@@ -332,6 +311,7 @@ pushInit = function(player, profile)
 		-- v6.31：商店 Change Before/After 前后值（燃料秒数 / 推力牛数，当前型号→下一型号；nil 表示已满级不可再升级）
 		fuelTimeCur = fuelTimeAt(profile.fuelId),
 		fuelTimeNext = (profile.fuelId < #Config.fuelTime) and fuelTimeAt(profile.fuelId + 1) or nil,
+		fuelBurnRateKgPerSec = Config.fuelBurnRateKgPerSec,
 		thrustCur = thrustAt(profile.rocketId),
 		thrustNext = nextRocketTier and thrustAt(nextRocketTier) or nil,
 		-- 重生：当前重生次数 / 下一阶段需求等级 / 当前与下一阶段经验、收益倍率（面板 Process/Change 显示）
@@ -339,6 +319,8 @@ pushInit = function(player, profile)
 		rebirthNextLevel = Config.rebirth and Config.rebirth.requireLevel[(profile.rebirths or 0) + 1],
 		rebirthExpMult = Config.rebirth and Config.rebirth.expMult[math.min((profile.rebirths or 0) + 1, #Config.rebirth.expMult)],
 		rebirthCoinMult = Config.rebirth and Config.rebirth.coinMult[math.min((profile.rebirths or 0) + 1, #Config.rebirth.coinMult)],
+		rebirthNextExpMult = Config.rebirth and Config.rebirth.expMult[(profile.rebirths or 0) + 2],
+		rebirthNextCoinMult = Config.rebirth and Config.rebirth.coinMult[(profile.rebirths or 0) + 2],
 		-- v6.31：重生后下一阶段倍率（After 显示；越界 nil 表示已达最大阶段，客户端显示 MAX）
 		rebirthNextExpMult = Config.rebirth and Config.rebirth.expMult[(profile.rebirths or 0) + 2],
 		rebirthNextCoinMult = Config.rebirth and Config.rebirth.coinMult[(profile.rebirths or 0) + 2],
@@ -403,7 +385,7 @@ local function buyRocketType(player, typeId)
 		return
 	end
 	if profile.money < price then
-		NotifyEvent:FireClient(player, { type = "log", msg = string.format("Need %d coins for %s.", price, typeName) })
+		NotifyEvent:FireClient(player, { type = "log", msg = string.format("Need $%s for %s.", moneyStr(price), typeName) })
 		return
 	end
 	profile.money -= price
@@ -418,7 +400,7 @@ local function buyRocketType(player, typeId)
 		end
 	end
 	NotifyEvent:FireClient(player, { type = "money", money = profile.money })
-	NotifyEvent:FireClient(player, { type = "log", msg = string.format("Bought %s for %d coins.", typeName, price) })
+	NotifyEvent:FireClient(player, { type = "log", msg = string.format("Bought %s for $%s.", typeName, moneyStr(price)) })
 	pushInit(player, profile)
 	pcall(function() saveProfileToDataStore(player, profile) end)
 	local okScene, Scene = pcall(function()
@@ -428,6 +410,32 @@ local function buyRocketType(player, typeId)
 		pcall(Scene.refreshHallRockets, player)
 	elseif M.refreshHallRockets then
 		M.refreshHallRockets(player)
+	end
+	-- 2026-12-01：买新火箭后自动走“机库⇄发射台”搬运流程（新火箭先进机库，再自动搬上台，台上旧型号回机库）
+	if okScene and Scene and Scene.startLaunchMove then
+		task.delay(0.8, function()
+			pcall(function()
+				local padIdx = profile.launchPad
+				if not padIdx then return end
+				local best, bestId = nil, -1
+				for _, m in ipairs(workspace:GetDescendants()) do
+					if m:IsA("Model")
+						and m:GetAttribute("OwnerUserId") == player.UserId
+						and m:GetAttribute("RocketBackground") ~= true
+						and m:GetAttribute("RocketSlot") ~= nil
+						and tonumber(m:GetAttribute("RocketId")) == tonumber(typeId) then
+						local id = tonumber(m:GetAttribute("RocketId")) or 0
+						if id > bestId then best, bestId = m, id end
+					end
+				end
+				if best then
+					local okMove, reason = Scene.startLaunchMove(player, padIdx, best)
+					if not okMove then
+						warn("[RocketDiag] buy auto move: " .. tostring(reason))
+					end
+				end
+			end)
+		end)
 	end
 end
 M.buyRocketType = buyRocketType
@@ -444,11 +452,13 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 		if kind == "fuel" then
 			-- v74：升级的是发射台上的那枚火箭；没有火箭时英文提醒
 			local padRocket, padSt = findPadRocketOf(player, profile)
-			if not padRocket then
-				NotifyEvent:FireClient(player, { type = "log", msg = "No rocket on the launch pad. Move a rocket to the pad first." })
-				return
+			local typeId
+			if padRocket then
+				typeId = (padSt and padSt.rocketId) or padRocket:GetAttribute("RocketId") or typeOfTier(profile.rocketId) or 1
+			else
+				-- 2026-12-01：商店允许直接升级当前型号，不强制先把火箭搬上台
+				typeId = typeOfTier(profile.rocketId) or 1
 			end
-			local typeId = (padSt and padSt.rocketId) or padRocket:GetAttribute("RocketId") or profile.rocketId
 			local up = syncActiveUpgrades(profile, typeId)
 			local nextId = (idNum and idNum > 0) and idNum or (up.fuel + 1)
 			local price = priceAt(Config.fuelPrice, Config.fuelPrice8_10, nextId)
@@ -468,11 +478,13 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 		elseif kind == "rocket" then
 			-- v74：升级的是发射台上的那枚火箭；不再写 ownedRockets（那是世界火箭种类，不是推力档）
 			local padRocket, padSt = findPadRocketOf(player, profile)
-			if not padRocket then
-				NotifyEvent:FireClient(player, { type = "log", msg = "No rocket on the launch pad. Move a rocket to the pad first." })
-				return
+			local typeId
+			if padRocket then
+				typeId = (padSt and padSt.rocketId) or padRocket:GetAttribute("RocketId") or typeOfTier(profile.rocketId) or 1
+			else
+				-- 2026-12-01：商店允许直接升级当前型号，不强制先把火箭搬上台
+				typeId = typeOfTier(profile.rocketId) or 1
 			end
-			local typeId = (padSt and padSt.rocketId) or padRocket:GetAttribute("RocketId") or profile.rocketId
 			local up = syncActiveUpgrades(profile, typeId)
 			-- 2026-11-29：按型号自己的档位顺序取下一档（老火箭额外分支 14/15，新火箭 6-10）
 			local nextId = (idNum and idNum > 0) and idNum or nextTierOf(typeId, up.thrust)
@@ -709,6 +721,7 @@ loadProfileFromDataStore = function(player)
 			-- v6.31：商店 Change Before/After 前后值（燃料秒数 / 推力牛数，当前型号→下一型号；nil 表示已满级不可再升级）
 			fuelTimeCur = fuelTimeAt(profile.fuelId),
 			fuelTimeNext = (profile.fuelId < #Config.fuelTime) and fuelTimeAt(profile.fuelId + 1) or nil,
+			fuelBurnRateKgPerSec = Config.fuelBurnRateKgPerSec,
 			thrustCur = thrustAt(profile.rocketId),
 			thrustNext = nextRocketTier and thrustAt(nextRocketTier) or nil,
 			-- 重生字段（与 pushInit 一致：当前次数 / 下一阶段需求等级 / 经验、收益倍率）
@@ -716,6 +729,8 @@ loadProfileFromDataStore = function(player)
 			rebirthNextLevel = Config.rebirth and Config.rebirth.requireLevel[(profile.rebirths or 0) + 1],
 			rebirthExpMult = Config.rebirth and Config.rebirth.expMult[math.min((profile.rebirths or 0) + 1, #Config.rebirth.expMult)],
 			rebirthCoinMult = Config.rebirth and Config.rebirth.coinMult[math.min((profile.rebirths or 0) + 1, #Config.rebirth.coinMult)],
+			rebirthNextExpMult = Config.rebirth and Config.rebirth.expMult[(profile.rebirths or 0) + 2],
+			rebirthNextCoinMult = Config.rebirth and Config.rebirth.coinMult[(profile.rebirths or 0) + 2],
 			-- v6.31：重生后下一阶段倍率（After 显示；越界 nil 表示已达最大阶段，客户端显示 MAX）
 			rebirthNextExpMult = Config.rebirth and Config.rebirth.expMult[(profile.rebirths or 0) + 2],
 			rebirthNextCoinMult = Config.rebirth and Config.rebirth.coinMult[(profile.rebirths or 0) + 2],
