@@ -1,3 +1,7 @@
+local DEBUG_SMAIN = false
+local _rawPrint, _rawWarn = print, warn
+local function mprint(...) if DEBUG_SMAIN then _rawPrint(...) end end
+local function mwarn(...) if DEBUG_SMAIN then _rawWarn(...) end end
 -- ============================================================
 -- ⚠️ launch_rocket_Server_Main.lua ——【服务端 Script】入口
 --    放置：ServerScriptService（和 launch_rocket_Config / Data / Scene / Flight / Ambient 同级）
@@ -12,7 +16,7 @@
 -- 若被误贴进 PlayerScripts（客户端），这里没有 Config 模块，直接给出明确提示并退出，
 -- 不再抛出 "launch_rocket_Config is not a valid member of PlayerScripts" 这种难懂的报错。
 if not (script.Parent and script.Parent:FindFirstChild("launch_rocket_Config")) then
-	warn("[RocketIncremental] ⚠️ 贴错位置了：launch_rocket_Server_Main 是【服务端 Script】入口，"
+	mwarn("[RocketIncremental] ⚠️ 贴错位置了：launch_rocket_Server_Main 是【服务端 Script】入口，"
 		.. "要放在 ServerScriptService 里、和 launch_rocket_Config 等同级。"
 		.. "当前容器里没有 launch_rocket_Config（很可能贴进了 Client_Main 的 LocalScript）。")
 	return
@@ -31,10 +35,12 @@ local function forceLandscape()
 	end)
 end
 forceLandscape()
-game:GetService("Players").PlayerAdded:Connect(function()
+local Analytics = require(script.Parent:WaitForChild("launch_rocket_Server_Analytics"))
+game:GetService("Players").PlayerAdded:Connect(function(player)
+	Analytics.logOnboardingStep(player, 1, "Joined")
 	task.defer(forceLandscape)
 end)
-print("[RocketIncremental] 已强制横屏（LandscapeSensor）")
+mprint("[RocketIncremental] 已强制横屏（LandscapeSensor）")
 
 -- ==================== 模块装配 ====================
 local Config = require(script.Parent.launch_rocket_Config)
@@ -45,9 +51,9 @@ local Flight = require(script.Parent.launch_rocket_Server_Flight)
 local portalModule = script.Parent:FindFirstChild("launch_rocket_WorldPortal")
 if portalModule then
 	local okP, errP = pcall(function() require(portalModule) end)
-	if not okP then warn("[RocketIncremental] WorldPortal 装配失败: " .. tostring(errP)) end
+	if not okP then mwarn("[RocketIncremental] WorldPortal 装配失败: " .. tostring(errP)) end
 else
-	warn("[RocketIncremental] 未找到 launch_rocket_WorldPortal（ModuleScript），世界传送门已跳过")
+	mwarn("[RocketIncremental] 未找到 launch_rocket_WorldPortal（ModuleScript），世界传送门已跳过")
 end
 
 -- 无玩家区域自动发射（放在最后装配）：模块缺失时不阻断整条服务端启动链路，只跳过该功能
@@ -55,6 +61,6 @@ local ambientModule = script.Parent:FindFirstChild("launch_rocket_Server_Ambient
 if ambientModule then
 	require(ambientModule)
 else
-	warn("[RocketIncremental] 未找到 launch_rocket_Server_Ambient（ModuleScript），无玩家区域自动发射已跳过")
+	mwarn("[RocketIncremental] 未找到 launch_rocket_Server_Ambient（ModuleScript），无玩家区域自动发射已跳过")
 end
-print("[RocketIncremental] 服务端装配完成：Config + Data + Scene + Flight + Ambient")
+mprint("[RocketIncremental] 服务端装配完成：Config + Data + Scene + Flight + Ambient")

@@ -1,3 +1,7 @@
+local DEBUG_UI = false
+local _rawPrint, _rawWarn = print, warn
+local function uprint(...) if DEBUG_UI then _rawPrint(...) end end
+local function uwarn(...) if DEBUG_UI then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_Client_UI.lua  （ModuleScript）  [拆分自 launch_rocket_Client.lua]
 -- 功能模块：界面（客户端）
@@ -45,7 +49,7 @@ if not AutoBoardEvent then
 	AutoBoardEvent = ReplicatedStorage:WaitForChild("AutoBoardEvent", 10)
 end
 if not AutoBoardEvent then
-	warn("[RocketIncremental] AutoBoardEvent not found (server not updated), AUTO will wait for manual boarding")
+	uwarn("[RocketIncremental] AutoBoardEvent not found (server not updated), AUTO will wait for manual boarding")
 end
 
 -- ---------- UI 根（容错 Folder/ScreenGui；根名非 UI/ScreenGui 时兜底取任意 ScreenGui，避免脚本失效导致 UI 停留初始不透明状态） ----------
@@ -152,9 +156,9 @@ end
 local lobby   = findAny(root, {"LobbyFrame", "Lobby", "大厅"})
 local boarding = findAny(root, {"BoardingFrame", "Boarding", "BoardFrame", "登机Frame"})
 local flying  = findAny(root, {"FlyingFrame", "FlightFrame", "Flying", "飞行", "FlyFrame", "FlyingUI", "FlightUI", "飞行UI", "飞行界面", "RocketHUD"})
-if not lobby then warn("[RocketIncremental] 未找到大厅状态容器（候选：LobbyFrame/Lobby/大厅），UI 状态切换可能失效") end
-if not boarding then warn("[RocketIncremental] 未找到登机状态容器（候选：BoardingFrame/Boarding/BoardFrame/登机Frame），UI 状态切换可能失效") end
-if not flying then warn("[RocketIncremental] 未找到飞行状态容器（候选：FlyingFrame/FlightFrame/Flying/飞行/FlyFrame/FlyingUI/FlightUI/飞行UI/飞行界面/RocketHUD），UI 状态切换可能失效") end
+if not lobby then uwarn("[RocketIncremental] 未找到大厅状态容器（候选：LobbyFrame/Lobby/大厅），UI 状态切换可能失效") end
+if not boarding then uwarn("[RocketIncremental] 未找到登机状态容器（候选：BoardingFrame/Boarding/BoardFrame/登机Frame），UI 状态切换可能失效") end
+if not flying then uwarn("[RocketIncremental] 未找到飞行状态容器（候选：FlyingFrame/FlightFrame/Flying/飞行/FlyFrame/FlyingUI/FlightUI/飞行UI/飞行界面/RocketHUD），UI 状态切换可能失效") end
 
 -- 修复：三个全屏状态容器帧统一透明背景，防止不透明 Frame 糊住整个屏幕遮挡 3D；保留子控件原有样式
 local function makeStateBgTransparent(fr)
@@ -175,7 +179,7 @@ local function setState(s)
 		local igniting = false
 		pcall(function() igniting = (pg:GetAttribute("RocketIgniting") == true) end)
 		if igniting then
-			warn("[RocketIncremental] 点火倒计时期间登机界面被切到 " .. tostring(s) .. "（倒计时会看不见）")
+			uwarn("[RocketIncremental] 点火倒计时期间登机界面被切到 " .. tostring(s) .. "（倒计时会看不见）")
 		end
 	end
 	if lobby then lobby.Visible = (s == "lobby") end
@@ -416,7 +420,7 @@ local levelFrame = findAny(root, {"LevelLabel", "LevelFrame", "Level", "LevelAre
 	or findAny(boarding, {"LevelLabel", "LevelFrame", "Level", "LevelArea", "等级"}, "Frame")
 	or findAny(root, {"LevelLabel", "LevelFrame", "Level", "LevelArea", "等级"})
 if not levelFrame then
-	warn("[RocketIncremental] 未找到等级容器（候选：LevelLabel/LevelFrame/Level/LevelArea/等级；位置：根级或 BoardingFrame）")
+	uwarn("[RocketIncremental] 未找到等级容器（候选：LevelLabel/LevelFrame/Level/LevelArea/等级；位置：根级或 BoardingFrame）")
 else
 	-- v28.8：等级容器已绑定（命中日志已移除）
 end
@@ -432,16 +436,16 @@ local levelExp   = findAny(levelFrame, {"Exp", "ExpLabel", "ExpText", "pix", "�
 -- 填充条：LevelFillArea 的子节点 LevelFill（Frame），经验进度只调它；容器尺寸不动
 local levelFill = levelFillArea and find(levelFillArea, "LevelFill", "Frame")
 if not levelFillArea then
-	warn("[RocketIncremental] 未找到经验条填充容器（设计文档：LevelFillArea；经验条将不更新）")
+	uwarn("[RocketIncremental] 未找到经验条填充容器（设计文档：LevelFillArea；经验条将不更新）")
 end
 if levelFillArea and not levelFill then
-	warn("[RocketIncremental] 未找到经验条填充条子节点（设计文档：LevelFillArea>LevelFill；经验条将不更新，且不调整容器尺寸）")
+	uwarn("[RocketIncremental] 未找到经验条填充条子节点（设计文档：LevelFillArea>LevelFill；经验条将不更新，且不调整容器尺寸）")
 end
 if not levelText then
-	warn("[RocketIncremental] 未找到等级数字文本（候选：LevelLabel/LevelText/LevelValue/Lv/等级）")
+	uwarn("[RocketIncremental] 未找到等级数字文本（候选：LevelLabel/LevelText/LevelValue/Lv/等级）")
 end
 if not levelExp then
-	warn("[RocketIncremental] 未找到经验文本（候选：Exp/ExpLabel/ExpText/pix/经验）")
+	uwarn("[RocketIncremental] 未找到经验文本（候选：Exp/ExpLabel/ExpText/pix/经验）")
 end
 local hBar       = find(root, "HeightProgress", "Frame")
 local hBg        = find(hBar, "HeightProgressBG", "ImageLabel") or find(hBar, "HeightProgressBG", "Frame")   -- 文档：HeightProgressBG 为 ImageLabel
@@ -532,11 +536,11 @@ local hudMult   = findAny(flying, {"MultiplierLabel", "Multiplier", "MultLabel",
 	or findAny(flying, {"MultiplierLabel", "Multiplier", "MultLabel", "Mult", "倍率"})
 local hudAddS   = findAny(flying, {"CurrentAddSpeed", "AddSpeedLabel", "AccelLabel", "Acceleration", "加速度"}, "TextLabel")
 	or findAny(flying, {"CurrentAddSpeed", "AddSpeedLabel", "AccelLabel", "Acceleration", "加速度"})
-if not hudCurH then warn("[RocketIncremental] 未找到当前高度控件（候选：CurrentHeightLabel/CurrentHeight/HeightLabel/AltitudeLabel/高度），当前高度将不更新") end
-if not hudCurS then warn("[RocketIncremental] 未找到当前速度控件（候选：CurrentSpeed/SpeedLabel/SpeedValue/速度），当前速度将不更新") end
-if not hudMaxH then warn("[RocketIncremental] 未找到最高高度控件（候选：MaxHeightLabel/BestHeightLabel/RecordLabel/最高），最高纪录将不更新") end
-if not hudMult then warn("[RocketIncremental] 未找到倍率控件（候选：MultiplierLabel/MultLabel/倍率），倍率将不更新") end
-if not hudAddS then warn("[RocketIncremental] 未找到加速度控件（候选：CurrentAddSpeed/AddSpeedLabel/AccelLabel/加速度），加速度将不更新") end
+if not hudCurH then uwarn("[RocketIncremental] 未找到当前高度控件（候选：CurrentHeightLabel/CurrentHeight/HeightLabel/AltitudeLabel/高度），当前高度将不更新") end
+if not hudCurS then uwarn("[RocketIncremental] 未找到当前速度控件（候选：CurrentSpeed/SpeedLabel/SpeedValue/速度），当前速度将不更新") end
+if not hudMaxH then uwarn("[RocketIncremental] 未找到最高高度控件（候选：MaxHeightLabel/BestHeightLabel/RecordLabel/最高），最高纪录将不更新") end
+if not hudMult then uwarn("[RocketIncremental] 未找到倍率控件（候选：MultiplierLabel/MultLabel/倍率），倍率将不更新") end
+if not hudAddS then uwarn("[RocketIncremental] 未找到加速度控件（候选：CurrentAddSpeed/AddSpeedLabel/AccelLabel/加速度），加速度将不更新") end
 local hudAddM   = findAny(flying, {"AddMoney", "RewardLabel", "MoneyLabel", "Earnings", "CoinLabel", "收益", "EarnLabel"}, "TextLabel")
 	or findAny(flying, {"AddMoney", "RewardLabel", "MoneyLabel", "Earnings", "CoinLabel", "收益", "EarnLabel"})
 local needMoney = findAny(root, {"NeedMoney"}, "TextLabel") or find(root, "NeedMoney", "TextLabel")
@@ -643,13 +647,13 @@ local fuelFill = find(fuelArea, "FuelFill", "Frame")
 local fuelTimeLabel = findAny(fuelProcess, {"Time", "FuelTime", "FuelTimeLabel", "燃料时间"}, "TextLabel")
 	or find(fuelProcess, "Time") or find(fuelProcess, "FuelTime")
 if fuelProcess and not fuelArea then
-	warn("[RocketIncremental] 已找到燃料容器但未找到 FuelArea（设计文档：FuelProcess>FuelArea，燃料进度将不更新）")
+	uwarn("[RocketIncremental] 已找到燃料容器但未找到 FuelArea（设计文档：FuelProcess>FuelArea，燃料进度将不更新）")
 end
 if fuelProcess and fuelArea and not fuelFill then
-	warn("[RocketIncremental] 已找到 FuelArea 但未找到其子节点 FuelFill（设计文档：FuelArea>FuelFill；燃料进度将不更新，且不调整容器尺寸）")
+	uwarn("[RocketIncremental] 已找到 FuelArea 但未找到其子节点 FuelFill（设计文档：FuelArea>FuelFill；燃料进度将不更新，且不调整容器尺寸）")
 end
 if fuelProcess and not fuelTimeLabel then
-	warn("[RocketIncremental] 已找到燃料容器但未找到 Time/FuelTime 文本（设计文档：FuelProcess>Time，候选：Time、FuelTime）")
+	uwarn("[RocketIncremental] 已找到燃料容器但未找到 Time/FuelTime 文本（设计文档：FuelProcess>Time，候选：Time、FuelTime）")
 end
 
 -- 玩家头像介入（v3 修复）：GetService 不再裸调（Roblox 旧环境无 Thumbnails 服务会报错中断），
@@ -673,7 +677,7 @@ task.spawn(function()
 	if playerImg and url then
 		playerImg.Image = url
 	else
-		warn("[RocketIncremental] 头像介入失败：未找到 Player 游标或无法获取头像 URL")
+		uwarn("[RocketIncremental] 头像介入失败：未找到 Player 游标或无法获取头像 URL")
 	end
 end)
 
@@ -699,7 +703,7 @@ local cancelBtn = findAny(boarding, {"CancelButton", "Cancel", "CancelBtn", "取
 if cancelBtn then
 	-- v28.8：已绑定登机取消按钮（命中日志已移除）
 else
-	warn("[RocketIncremental] 未找到登机取消按钮（候选：CancelButton/Cancel/CancelBtn/取消/取消按钮），点击取消将无响应")
+	uwarn("[RocketIncremental] 未找到登机取消按钮（候选：CancelButton/Cancel/CancelBtn/取消/取消按钮），点击取消将无响应")
 end
 
 local coeff = 0.8
@@ -854,7 +858,7 @@ end
 local function doLaunch()
 	if launched then return end
 	if not boardActive then
-		warn("[RocketIncremental] 未登机，忽略发射请求")   -- 控制台观察点：防未登机空飞
+		uwarn("[RocketIncremental] 未登机，忽略发射请求")   -- 控制台观察点：防未登机空飞
 		resetLaunchState()
 		return
 	end
@@ -871,7 +875,7 @@ local function doLaunch()
 	task.spawn(function()
 		task.wait(3)
 		if not flightConfirmed then
-			warn("[RocketIncremental] 服务端未确认起飞（可能未登机或服务端异常），回大厅")
+			uwarn("[RocketIncremental] 服务端未确认起飞（可能未登机或服务端异常），回大厅")
 			boardActive = false
 			M.flyingState = false
 			setState("lobby")
@@ -896,7 +900,7 @@ end
 local function startIgnition()
 	if launched or ignitionOn then return end
 	if not boardActive then
-		warn("[RocketIncremental] 未登机，忽略点火")
+		uwarn("[RocketIncremental] 未登机，忽略点火")
 		return
 	end
 	ignitionOn = true
@@ -928,12 +932,12 @@ end
 local function beginHoldCharge()
 	if launched then return end
 	if not boardActive then
-		warn("[RocketIncremental] 未登机，忽略蓄力")
+		uwarn("[RocketIncremental] 未登机，忽略蓄力")
 		return
 	end
 	if autoOn and not autoClicking then
 		setAutoOn(false)
-		warn("[RocketIncremental] 玩家手动操控，AUTO 已停止")
+		uwarn("[RocketIncremental] 玩家手动操控，AUTO 已停止")
 	end
 	charging = true
 	if countdown then countdown.Visible = true end
@@ -991,7 +995,7 @@ if broost then
 	bindHoldHotArea(broost)
 	installPressFeedback(broost)
 else
-	warn("[RocketIncremental] 未找到 broost（修改稿：BoardingFrame>broost），将用整个登机面板作为长按热区")
+	uwarn("[RocketIncremental] 未找到 broost（修改稿：BoardingFrame>broost），将用整个登机面板作为长按热区")
 	bindHoldHotArea(boarding)
 end
 -- 兜底：长按期间鼠标/手指滑出控件时 InputEnded 不触发，全局 InputEnded 补一次松手
@@ -1091,8 +1095,8 @@ end
 local shopBtn = findAny(lobby, {"ShopButton", "ShopBtn", "OpenShop", "商店", "商店按钮"}) or find(lobby, "ShopButton", "TextButton") or find(lobby, "ShopButton", "ImageButton")
 local shopPanel = findAny(lobby, {"ShopPanel", "Shop", "ShopFrame", "ShopUi", "商店"}) or find(lobby, "ShopPanel")
 -- v7.8：商店节点缺失时显式提示（"商店打不开"常见原因：节点名/层级与代码期望不符）
-if not shopBtn then warn("[RocketIncremental] 商店按钮未找到（lobby 下缺 ShopButton 节点，已尝试 ShopButton/ShopBtn/OpenShop/商店/商店按钮）") end
-if not shopPanel then warn("[RocketIncremental] 商店面板未找到（lobby 下缺 ShopPanel 节点，已尝试 ShopPanel/Shop/ShopFrame/ShopUi/商店）") end
+if not shopBtn then uwarn("[RocketIncremental] 商店按钮未找到（lobby 下缺 ShopButton 节点，已尝试 ShopButton/ShopBtn/OpenShop/商店/商店按钮）") end
+if not shopPanel then uwarn("[RocketIncremental] 商店面板未找到（lobby 下缺 ShopPanel 节点，已尝试 ShopPanel/Shop/ShopFrame/ShopUi/商店）") end
 local rebirthPanel = nil   -- 提前声明：供商店打开互斥关闭重生弹窗使用（RebirthPanel 块后续赋值）
 -- ---------- 商店 ShopPanel（v6.31 按设计文档「六、UI设计」真实节点树重写） ----------
 -- 文档节点树：ShopPanel > Fuel/Thrust(TextButton 商品项，可选中互斥) ；每项含 Price1/2(TextLabel 价格)
@@ -1223,20 +1227,20 @@ if shopBtn and shopPanel then
 		local item = find(shopPanel, itemName, "TextButton") or find(shopPanel, itemName, "ImageButton")
 			or find(shopPanel, itemName)
 		if not item then
-			warn("[RocketIncremental] 商店缺少商品项节点（设计文档：ShopPanel>" .. itemName .. " TextButton），该项无法选择")
+			uwarn("[RocketIncremental] 商店缺少商品项节点（设计文档：ShopPanel>" .. itemName .. " TextButton），该项无法选择")
 			return
 		end
 		shopItemMeta[item] = { origColor = item.BackgroundColor3, origTrans = item.BackgroundTransparency }
 		local price = find(item, priceLabel, "TextLabel") or find(item, "Price", "TextLabel")
-		if not price then warn("[RocketIncremental] 商店商品项缺价格节点（设计文档：" .. itemName .. ">" .. priceLabel .. " TextLabel）") end
+		if not price then uwarn("[RocketIncremental] 商店商品项缺价格节点（设计文档：" .. itemName .. ">" .. priceLabel .. " TextLabel）") end
 		local change = find(item, changeName, "Frame") or find(item, "Change", "Frame")
 		local before, after
 		if change then
 			before = findAny(change, {"Before", "BeforeText", "BeforeLabel", "BeforeValue", "前", "前值", "原"}, "TextLabel") or findAny(change, {"Before", "BeforeText", "BeforeLabel", "BeforeValue", "前", "前值", "原"})
 			after = findAny(change, {"After", "AfterText", "AfterLabel", "AfterValue", "后", "后值", "新"}, "TextLabel") or findAny(change, {"After", "AfterText", "AfterLabel", "AfterValue", "后", "后值", "新"})
-			if not before or not after then warn("[RocketIncremental] 商店商品项缺前后值节点（设计文档：" .. changeName .. ">Before/After TextLabel）") end
+			if not before or not after then uwarn("[RocketIncremental] 商店商品项缺前后值节点（设计文档：" .. changeName .. ">Before/After TextLabel）") end
 		else
-			warn("[RocketIncremental] 商店商品项缺 Change 容器（设计文档：" .. itemName .. ">" .. changeName .. " Frame）")
+			uwarn("[RocketIncremental] 商店商品项缺 Change 容器（设计文档：" .. itemName .. ">" .. changeName .. " Frame）")
 		end
 		-- 点击商品项本身切换选中（文档：有选中和未选中状态（背景变深），并且互斥）
 		if item:IsA("TextButton") or item:IsA("ImageButton") then
@@ -1312,7 +1316,7 @@ if shopBtn and shopPanel then
 		end)
 		installPressFeedback(buyBtn)
 	else
-		warn("[RocketIncremental] 商店缺购买按钮（设计文档：ShopPanel>Buy TextButton），购买不可用")
+		uwarn("[RocketIncremental] 商店缺购买按钮（设计文档：ShopPanel>Buy TextButton），购买不可用")
 	end
 	-- 商品项绑定（Fuel→燃料秒值+燃料价；Thrust/Trust→推力牛值+火箭价）
 	local fuelItem = bindItem("Fuel", "fuel", "Price1", "Change1")
@@ -1445,7 +1449,7 @@ if rebirthPanel then
 		end)
 		installPressFeedback(rebirthOpenBtn)
 	else
-		warn("[RocketIncremental] 未找到打开重生弹窗的按钮（设计文档：LobbyFrame>RebirthButton；RebirthPanel 将无法打开）")
+		uwarn("[RocketIncremental] 未找到打开重生弹窗的按钮（设计文档：LobbyFrame>RebirthButton；RebirthPanel 将无法打开）")
 	end
 	-- 确认重生按钮（设计文档：RebirthPanel>Rebirth TextButton；兜底 RebirthButton 兼容旧版）
 	local doRebirth = find(rebirthPanel, "Rebirth", "TextButton") or find(rebirthPanel, "Rebirth", "ImageButton")
@@ -1457,7 +1461,7 @@ if rebirthPanel then
 		end)
 		installPressFeedback(doRebirth)
 	else
-		warn("[RocketIncremental] 未找到重生确认按钮（设计文档：RebirthPanel>Rebirth/RebirthButton）")
+		uwarn("[RocketIncremental] 未找到重生确认按钮（设计文档：RebirthPanel>Rebirth/RebirthButton）")
 	end
 	-- 关闭重生弹窗按钮（设计文档：RebirthPanel>Close）
 	local rebirthClose = find(rebirthPanel, "Close", "TextButton") or find(rebirthPanel, "Close", "ImageButton")
@@ -1477,7 +1481,7 @@ autoBtn = find(lobby, "AUTO", "TextButton") or find(lobby, "AUTO", "ImageButton"
 	or findAny(root, {"AUTO", "Auto", "自动", "AutoButton", "AutoFly", "Auto Flight", "自动飞行"}, "TextButton")
 	or findAny(root, {"AUTO", "Auto", "自动", "AutoButton", "AutoFly", "Auto Flight", "自动飞行"}, "ImageButton")
 if not autoBtn then
-	warn("[RocketIncremental] AUTO button not found (candidates: AUTO/Auto/自动/AutoButton/AutoFly/Auto Flight/自动飞行; location: LobbyFrame or UI root), AUTO disabled")
+	uwarn("[RocketIncremental] AUTO button not found (candidates: AUTO/Auto/自动/AutoButton/AutoFly/Auto Flight/自动飞行; location: LobbyFrame or UI root), AUTO disabled")
 end
 
 -- 定位玩家自己的火箭：按 RocketId（型号号，越大越新）取最高；同型号只有一枚
@@ -1546,20 +1550,20 @@ local function clickBroost()
 		if autoReady then
 			-- 兜底：已收到 boarding 广播（autoReady=true）但 boardActive 被别处清掉
 			boardActive = true
-			warn("[RocketIncremental] AUTO: boardActive 丢失，已按已登机处理")
+			uwarn("[RocketIncremental] AUTO: boardActive 丢失，已按已登机处理")
 		else
-			warn("[RocketIncremental] AUTO: 未登机，跳过点火")
+			uwarn("[RocketIncremental] AUTO: 未登机，跳过点火")
 			return
 		end
 	end
 	if ignitionOn then return end
 	if not countdown then
-		warn("[RocketIncremental] AUTO: 未找到 CountdownLabel（不影响起飞，但界面上看不到倒计时数字）")
+		uwarn("[RocketIncremental] AUTO: 未找到 CountdownLabel（不影响起飞，但界面上看不到倒计时数字）")
 	end
 	autoClicking = true
 	startIgnition()
 	autoClicking = false
-	warn("[RocketIncremental] AUTO: 已启动点火倒计时 5→1")
+	uwarn("[RocketIncremental] AUTO: 已启动点火倒计时 5→1")
 end
 
 -- v5：AUTO 全自动循环 —— 走到火箭旁 → 自动登机 → 模拟点击发射按钮（正常点火倒计时 5→1）→ 倒计时满自动起飞 → 飞行结束 → 循环，
@@ -1581,7 +1585,7 @@ local function autoFlyLoop()
 			rocket = findMyRocket()
 		end
 		if not rocket then
-			warn("[RocketIncremental] AUTO: 未找到你的火箭，本轮停止")
+			uwarn("[RocketIncremental] AUTO: 未找到你的火箭，本轮停止")
 			break
 		end
 		-- 3) 自动走到火箭旁
@@ -1622,11 +1626,11 @@ if autoBtn then
 	autoBtn.MouseButton1Click:Connect(function()
 		if not autoOn then
 			setAutoOn(true)
-			warn("[RocketIncremental] AUTO enabled")
+			uwarn("[RocketIncremental] AUTO enabled")
 			task.spawn(autoFlyLoop)
 		else
 			setAutoOn(false)
-			warn("[RocketIncremental] AUTO disabled")
+			uwarn("[RocketIncremental] AUTO disabled")
 		end
 	end)
 end
@@ -2102,18 +2106,18 @@ NotifyEvent.OnClientEvent:Connect(function(data)
 			setText(hudAddM, data.reason or "Cannot board")
 			task.delay(2, function() setText(hudAddM, "") end)
 		end
-		warn("[RocketIncremental] Board rejected: " .. tostring(data.reason or "unknown reason"))   -- 控制台观察点④
+		uwarn("[RocketIncremental] Board rejected: " .. tostring(data.reason or "unknown reason"))   -- 控制台观察点④
 	elseif t == "moving" then
 		-- LaunchSite：机库交互触发搬运（服务端驱动，火箭 10 秒移动到发射台）
 		flightConfirmed = true   -- 视为服务端已响应（防 init 重试误判）
 		setText(hudAddM, data.msg or "Moving rocket...")
 		task.delay(10.5, function() setText(hudAddM, "") end)
-		warn("[RocketIncremental] [LaunchSite] " .. tostring(data.msg or "moving rocket"))
+		uwarn("[RocketIncremental] [LaunchSite] " .. tostring(data.msg or "moving rocket"))
 	elseif t == "moved" then
 		-- LaunchSite：搬运完成，火箭已到发射台（等待玩家在发射台交互登机）
 		setText(hudAddM, data.msg or "Rocket arrived at launch pad")
 		task.delay(2.5, function() setText(hudAddM, "") end)
-		warn("[RocketIncremental] [LaunchSite] " .. tostring(data.msg or "rocket arrived at launch pad"))
+		uwarn("[RocketIncremental] [LaunchSite] " .. tostring(data.msg or "rocket arrived at launch pad"))
 	elseif t == "log" then
 		flightConfirmed = true   -- v3 修复：任意服务端 log 广播也视为确认（服务端已正常响应）
 		-- 2026-12-01：所有服务端交互反馈统一显示到顶部 NeedMoney 通知栏，几秒后自动恢复所需金额
@@ -2148,7 +2152,7 @@ task.spawn(function()
 		BuyEvent:FireServer("init")
 		task.wait(5)
 		if receivedAny then break end
-		warn(string.format("[RocketIncremental] Waiting for server init timed out, retrying (%d/3)", attempt))
+		uwarn(string.format("[RocketIncremental] Waiting for server init timed out, retrying (%d/3)", attempt))
 	end
 end)
 

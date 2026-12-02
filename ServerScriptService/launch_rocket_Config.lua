@@ -288,7 +288,6 @@ Config.terrainGen = {
 	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 60, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 109.8, yMax = 110.2, template = "Obstacles.Cloud", weight = 30, kMin = 3, kMax = 5, gap = 10, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 219.8, yMax = 220.2, template = "Obstacles.Cloud", weight = 70, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
-	{ yMin = 399.8, yMax = 400.2, template = "Obstacles.Cloud", weight = 80, kMin = 1.5, kMax = 2.5, gap = 3, rMin = 50, rMax = 52, hb = -3 },
 	{ yMin = 20, yMax = 110, template = "Obstacles.Cloud", weight = 90, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 110, yMax = 220, template = "Obstacles.Meteorite", weight = 66, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
 	{ yMin = 110, yMax = 220, template = "Obstacles.Cloud", weight = 66, kMin = 2, kMax = 4, gap = 80, rMin = 150, rMax = 220, hb = -3 },
@@ -394,9 +393,9 @@ Config.cameraZoom = {
 -- ==================== 重生（游戏数据 6cPlGU 临时数值） ====================
 -- requireLevel[i]：达成第 i 次重生所需达到的等级（1-based；重生到下一阶段前需满足）
 -- expMult / coinMult：重生 i 次后的经验/收益倍率（索引 = i+1；重生 0 次 = 1 倍）
--- maxRebirths：最大重生次数（世界1：实测 7–8 级通关，重生点下调到 5 级，两次都 5 级）
+-- maxRebirths：最大重生次数（世界1：第一次 5 级，第二次 10 级；避免 5 级重生后升回 5 又立刻能重生）
 Config.rebirth = {
-	requireLevel = { 5, 5 },
+	requireLevel = { 5, 10 },
 	expMult  = { 1, 2, 3 },
 	coinMult = { 1, 2, 3 },
 	maxRebirths = 2,
@@ -590,6 +589,8 @@ Config.worlds = {
 		-- 第二世界是独立的 Roblox Place（文件→保存到 Roblox→新建场景），填入它的 PlaceId 才能跳转
 		-- 0 / nil = 不跨 Place，只在当前 Place 内找同名场景（调试用）
 		nextWorldPlaceId = 133977869991032,   -- 第二世界 Place（Space Station）
+		-- 2026-12-02：世界2已隔离存档（Player2_），恢复传送；首次进入复制世界1存档作为种子
+		portalEnabled = true,
 		-- 飞行超出当前世界高度的自动传送（暂不启用，先不做）
 		worldLimitTransferEnabled = false,
 		-- 传送按钮（ProximityPrompt）名：两世界场景统一叫 "Space Station"

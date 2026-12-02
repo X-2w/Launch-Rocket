@@ -1,3 +1,7 @@
+local DEBUG_SCENE = false
+local _rawPrint, _rawWarn = print, warn
+local function sprint(...) if DEBUG_SCENE then _rawPrint(...) end end
+local function swarn(...) if DEBUG_SCENE then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_Server_Scene.lua  （Script）  [拆分自 launch_rocket_Core.lua]
 -- 功能模块：场景与火箭
@@ -23,6 +27,7 @@
 -- ==================== 模块导出表（跨模块共享总线，与 Server_Data 同源） ====================
 local M = require(script.Parent.launch_rocket_Server_Data)   -- 拿到数据模块导出表（RemoteEvent / profiles / getProfile / pushInit / save/load ...）
 local Config = require(script.Parent.launch_rocket_Config)
+local Analytics = require(script.Parent.launch_rocket_Server_Analytics)
 -- 货币单位：>=1000 按 K/M/B 缩写（与客户端 MoneyLabel 同口径）
 local function formatMoneyUnit(v, dec)
 	v = tonumber(v) or 0
@@ -284,7 +289,7 @@ releaseSeatWeld = function(char)
 					j:Destroy()
 				end
 			end)
-			if not ok then warn("[RocketIncremental] 清除座椅焊点异常: " .. tostring(err)) end
+			if not ok then swarn("[RocketIncremental] 清除座椅焊点异常: " .. tostring(err)) end
 		end
 	end
 end
@@ -351,9 +356,9 @@ teleportPlayerToDefault = function(player, rocket)
 				pcall(function() top = launchPadTopCenter(idx) end)
 				if top then
 					dest = top + Vector3.new(0, 2, 0)
-					warn(string.format("[RocketIncremental] 飞行结束复位 Pad%d：重生点(%s)下方无实体地面，回退发射台顶面 -> %s", idx or -1, tostring(resp), tostring(dest)))
+					swarn(string.format("[RocketIncremental] 飞行结束复位 Pad%d：重生点(%s)下方无实体地面，回退发射台顶面 -> %s", idx or -1, tostring(resp), tostring(dest)))
 				else
-					warn(string.format("[RocketIncremental] 飞行结束复位 Pad%d：重生点与发射台顶面均不可用，按原坐标传送 %s", idx or -1, tostring(resp)))
+					swarn(string.format("[RocketIncremental] 飞行结束复位 Pad%d：重生点与发射台顶面均不可用，按原坐标传送 %s", idx or -1, tostring(resp)))
 				end
 			end
 			-- v18：避让火箭停放/归位区——火箭归位回发射台时若与重生点重叠，角色与火箭
@@ -374,7 +379,7 @@ teleportPlayerToDefault = function(player, rocket)
 						if dir.Magnitude < 0.01 then dir = Vector3.new(1, 0, 0) end
 						local npos = rs.homePos + dir.Unit * avoidR
 						dest = Vector3.new(npos.X, dest.Y, npos.Z)
-						warn("[RocketIncremental] 传送避让火箭归位区: " .. tostring(player.Name) .. " -> " .. tostring(dest))
+						swarn("[RocketIncremental] 传送避让火箭归位区: " .. tostring(player.Name) .. " -> " .. tostring(dest))
 						break
 					end
 				end
@@ -395,7 +400,7 @@ teleportPlayerToDefault = function(player, rocket)
 					end
 				end
 			end)
-			warn(string.format("[RocketIncremental] 飞行结束复位 Pad%d 重生点: %s -> %s", idx or -1, player.Name, tostring(dest)))
+			swarn(string.format("[RocketIncremental] 飞行结束复位 Pad%d 重生点: %s -> %s", idx or -1, player.Name, tostring(dest)))
 			local function restabilize(delayS, tag, thresh)
 				task.delay(delayS, function()
 					pcall(function()
@@ -439,7 +444,7 @@ teleportPlayerToDefault = function(player, rocket)
 						local cHrp = chk and chk:FindFirstChild("HumanoidRootPart")
 						local top = launchPadTopCenter(idx)
 						if cHrp and top and cHrp.Position.Y < (top.Y - 8) then
-							warn(string.format("[RocketIncremental] 复位救援：%s 掉到台面以下（Y=%.1f），拉回复位点", tostring(player.Name), cHrp.Position.Y))
+							swarn(string.format("[RocketIncremental] 复位救援：%s 掉到台面以下（Y=%.1f），拉回复位点", tostring(player.Name), cHrp.Position.Y))
 							cHrp.CFrame = CFrame.new(dest)
 							pcall(function()
 								for _, pp in ipairs(chk:GetDescendants()) do
@@ -462,7 +467,7 @@ teleportPlayerToDefault = function(player, rocket)
 			local top = launchPadTopCenter(idx)
 			hrp.CFrame = CFrame.new(top + Vector3.new(3, 1, 3))
 			hrp.AssemblyLinearVelocity = Vector3.new()
-			warn("[RocketIncremental] 飞行结束复位（Respawn 缺失回退发射台旁）: " .. tostring(player.Name) .. " -> " .. tostring(top))
+			swarn("[RocketIncremental] 飞行结束复位（Respawn 缺失回退发射台旁）: " .. tostring(player.Name) .. " -> " .. tostring(top))
 			return
 		end
 	end
@@ -484,7 +489,7 @@ teleportPlayerToDefault = function(player, rocket)
 	end
 	hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2, 0))
 	hrp.AssemblyLinearVelocity = Vector3.new()   -- v6.16：清零飞行残留速度，防传送后仍带着上升惯性"跳得特别高"
-	warn("[RocketIncremental] 飞行结束复位（兜底）: " .. tostring(player.Name) .. " -> " .. tostring(pos))
+	swarn("[RocketIncremental] 飞行结束复位（兜底）: " .. tostring(player.Name) .. " -> " .. tostring(pos))
 end
 -- ==================== 登机触发（服务端监听 → 转发客户端） ====================
 -- LocalScript 无法监听 ClickDetector，须由服务端监听 Rocket 的交互后转发，
@@ -605,7 +610,7 @@ task.spawn(function()
 							NotifyEvent:FireClient(player, { type = "log", msg = string.format("Moving rocket to launch pad (%.1f s).", Config.launchSite.moveDuration) })
 						else
 							NotifyEvent:FireClient(player, { type = "board_fail", reason = reason or "火箭搬运失败" })
-							warn("[RocketIncremental][LaunchSite] 机库搬运被拒：" .. tostring(player.Name) .. " 原因=" .. tostring(reason))
+							swarn("[RocketIncremental][LaunchSite] 机库搬运被拒：" .. tostring(player.Name) .. " 原因=" .. tostring(reason))
 						end
 						return
 					end
@@ -614,6 +619,7 @@ task.spawn(function()
 			-- 通过：置 Occupied、隐藏玩家角色并转发客户端切 boarding 界面（附带 rocket 供相机跟随）
 			if st then setRocketState(rocket, "Occupied") end
 			profile.boardedRocket = rocket
+			Analytics.logOnboardingStep(player, 2, "Boarded Rocket")
 			hideCharacter(player)
 			-- v3 防残留清理保留：释放历史座椅焊点 + 隐藏模板座椅装饰部件（无则无操作）。
 			releaseSeatWeld(player.Character)   -- v3 修复：清除座椅残留焊点，防 HumanoidRootPart 被拖离身体形成"小方块"
@@ -627,7 +633,7 @@ task.spawn(function()
 			pcall(function() if M.refreshPlayerInfo then M.refreshPlayerInfo() end end)
 		end)   -- pcall 结束
 		if not okB then
-			warn("[RocketIncremental] 登机处理异常: " .. tostring(errB))
+			swarn("[RocketIncremental] 登机处理异常: " .. tostring(errB))
 			NotifyEvent:FireClient(player, { type = "log", msg = "Boarding error: " .. tostring(errB) })
 		end
 	end
@@ -1414,7 +1420,7 @@ ensureLaunchPadForPlayer = function(player, idx)
 	idx = idx or 1
 	local pad = padModel(idx)
 	if not pad then
-		warn(string.format("[RocketIncremental] 场景缺少 Pad_%d（%s 下未找到），发射台/机库回退兜底坐标", idx, tostring(Config.launchSite and Config.launchSite.folderName or "LaunchSite")))
+		swarn(string.format("[RocketIncremental] 场景缺少 Pad_%d（%s 下未找到），发射台/机库回退兜底坐标", idx, tostring(Config.launchSite and Config.launchSite.folderName or "LaunchSite")))
 	end
 	return pad
 end
@@ -1568,7 +1574,7 @@ spawnHallRocketsFor = function(player)
 		idx = pickRandomFreePad()
 		if not idx then
 			idx = 1
-			warn(string.format("[RocketIncremental] Pad 已满：%s 无空闲 Pad，回退 Pad_1（会与其他玩家共用）", player.Name))
+			swarn(string.format("[RocketIncremental] Pad 已满：%s 无空闲 Pad，回退 Pad_1（会与其他玩家共用）", player.Name))
 		end
 		profile.launchPad = idx
 		diagWarn(string.format("[RocketDiag] 随机分配 Pad：%s -> Pad_%d", player.Name, idx))
@@ -2148,9 +2154,9 @@ startLaunchMove = function(player, padIdx, rocket)
 				return animateMoveFixedTo(rocket, padIdx, targetTop, nil, instant, nil, nil, nil)
 			end)
 			if not okM then
-				warn("[RocketDiag][MOVE] 动画异常: " .. tostring(moved))
+				swarn("[RocketDiag][MOVE] 动画异常: " .. tostring(moved))
 			elseif moved == false then
-				warn("[RocketDiag][MOVE] 动画中止（无路径/无父级）")
+				swarn("[RocketDiag][MOVE] 动画中止（无路径/无父级）")
 			end
 			if not okM or moved == false then
 				if st then st.moving = nil; st.state = "Idle" end
@@ -2195,7 +2201,7 @@ startLaunchMove = function(player, padIdx, rocket)
 			prevSt.moving = nil
 			if prevSt.state == "Moving" then prevSt.state = "Idle" end
 		end
-		if not okAll then warn("[RocketDiag] 搬运异常: " .. tostring(okAll)) end
+		if not okAll then swarn("[RocketDiag] 搬运异常: " .. tostring(okAll)) end
 	end)
 	return true, nil
 end
@@ -2341,7 +2347,7 @@ local function setInfoText(info, profile, item)
 	local warnKey = tostring(info:GetFullName()) .. "|" .. item.key
 	if not playerInfoWarned[warnKey] then
 		playerInfoWarned[warnKey] = true
-		warn(string.format("[RocketIncremental] 信息牌 %s 缺少文本（可选名：%s）", info:GetFullName(), table.concat(item.names, " / ")))
+		swarn(string.format("[RocketIncremental] 信息牌 %s 缺少文本（可选名：%s）", info:GetFullName(), table.concat(item.names, " / ")))
 	end
 end
 -- 全局：Server_Flight 结算后 / PlayerAdded / PlayerRemoving 调用

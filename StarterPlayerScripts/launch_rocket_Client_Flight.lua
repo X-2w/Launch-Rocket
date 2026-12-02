@@ -1,3 +1,7 @@
+local DEBUG_CFLIGHT = false
+local _rawPrint, _rawWarn = print, warn
+local function cprint(...) if DEBUG_CFLIGHT then _rawPrint(...) end end
+local function cwarn(...) if DEBUG_CFLIGHT then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_Client_Flight.lua  （ModuleScript）  [拆分自 launch_rocket_Client.lua]
 -- 功能模块：飞行体验（客户端）
@@ -194,14 +198,14 @@ local function generateLocalObstacles(cfg, scale)
 	end)
 	if not okT or not TerrainGen then
 		obsBuilding = false
-		warn("[RocketIncremental] 客户端地形生成器缺失")
+		cwarn("[RocketIncremental] 客户端地形生成器缺失")
 		return
 	end
 	task.spawn(function()
 		local okG, err = pcall(function()
 			TerrainGen.generate(cfg, workspace, scale or 50)
 		end)
-		if not okG then warn("[RocketIncremental] 客户端地形生成失败: " .. tostring(err)) end
+		if not okG then cwarn("[RocketIncremental] 客户端地形生成失败: " .. tostring(err)) end
 		if myToken ~= obsGenToken then return end
 		obsBuilding = false
 		obsList, obsCursor = nil, 1
@@ -767,7 +771,7 @@ end)
 			end
 		end)
 	else
-		warn("[RocketIncremental] 10s 内未找到 RocketVisualEvent：跳过视觉事件绑定（本模块其余功能照常装配）")
+		cwarn("[RocketIncremental] 10s 内未找到 RocketVisualEvent：跳过视觉事件绑定（本模块其余功能照常装配）")
 	end
 end
 
@@ -1066,9 +1070,9 @@ local rightBtn = M.findAny(M.flying, {"RightButton", "Right"}, "TextButton")
 local stopBtn = M.findAny(M.flying, {"StopEngine", "StopButton", "Stop"}, "ImageButton")
 	or M.findAny(M.flying, {"StopEngine", "StopButton", "Stop"}, "TextButton")
 	or M.findAny(M.flying, {"StopEngine", "StopButton", "Stop"}, "ImageButton")
-if not leftBtn then warn("[RocketIncremental] 未找到左移按钮（候选：LeftButton/Left），按住左移将无响应") end
-if not rightBtn then warn("[RocketIncremental] 未找到右移按钮（候选：RightButton/Right），按住右移将无响应") end
-if not stopBtn then warn("[RocketIncremental] 未找到停止引擎按钮（候选：StopEngine/StopButton/Stop），停机将无响应") end
+if not leftBtn then cwarn("[RocketIncremental] 未找到左移按钮（候选：LeftButton/Left），按住左移将无响应") end
+if not rightBtn then cwarn("[RocketIncremental] 未找到右移按钮（候选：RightButton/Right），按住右移将无响应") end
+if not stopBtn then cwarn("[RocketIncremental] 未找到停止引擎按钮（候选：StopEngine/StopButton/Stop），停机将无响应") end
 -- 左右移动按钮有自己的 whoosh/loop，不再叠 UI 通用点击音
 pcall(function()
 	if leftBtn then leftBtn:SetAttribute("NoClickSfx", true) end

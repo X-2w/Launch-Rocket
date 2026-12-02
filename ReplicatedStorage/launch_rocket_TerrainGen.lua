@@ -1,3 +1,7 @@
+local DEBUG_TERRAIN = false
+local _rawPrint, _rawWarn = print, warn
+local function tprint(...) if DEBUG_TERRAIN then _rawPrint(...) end end
+local function twarn(...) if DEBUG_TERRAIN then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_TerrainGen  （ModuleScript）
 -- 障碍地形生成器（纯逻辑，无 IsServer 依赖）：
@@ -139,7 +143,7 @@ function TerrainGen.generate(cfg, root, scaleStudsPerKm)
 	local SCALE = scaleStudsPerKm or 50   -- yMin/yMax 单位 km，×SCALE 转 studs 摆放（映射统一调用 Config.scaleStudsPerKm）
 	local bands = cfg and cfg.bands or {}
 	if #bands == 0 then
-		warn("[Terrain] Config.terrainGen 为空，跳过生成")
+		twarn("[Terrain] Config.terrainGen 为空，跳过生成")
 		return
 	end
 	local TRY_TIMES = cfg.tryTimes or 40
@@ -167,12 +171,12 @@ function TerrainGen.generate(cfg, root, scaleStudsPerKm)
 					center = tplCenter,
 				})
 			else
-				warn("[Terrain] 模板不存在，已跳过：" .. b.template)
+				twarn("[Terrain] 模板不存在，已跳过：" .. b.template)
 			end
 		end
 	end
 	if #templates == 0 then
-		warn("[Terrain] 没有有效模板，跳过生成")
+		twarn("[Terrain] 没有有效模板，跳过生成")
 		return
 	end
 	-- 按 高度带×半径环 分组：同组共享圆柱带容量，组内按 weight 比例分配数量
@@ -234,7 +238,7 @@ function TerrainGen.generate(cfg, root, scaleStudsPerKm)
 		end
 		plannedTotal = plannedTotal + N
 	end
-	print("[Terrain] 可用模板：", #templates, "，按容量计划总量：", plannedTotal)
+	tprint("[Terrain] 可用模板：", #templates, "，按容量计划总量：", plannedTotal)
 	-- 生成目标文件夹（重复运行自动清理旧目录；服务端运行时存在不保存，编辑器测试保存前需手动删除）
 	local genFolder = root:FindFirstChild("GeneratedObstacles")
 	if genFolder then
@@ -389,9 +393,9 @@ local c3 = pos3 + offR
 			end
 		end
 	end
-	print("[Terrain] 生成完毕，实际放置：", placedTotal, "个")
+	tprint("[Terrain] 生成完毕，实际放置：", placedTotal, "个")
 	for name, n in pairs(counts) do
-		print("  种类 " .. name .. "：" .. n .. " 个")
+		tprint("  种类 " .. name .. "：" .. n .. " 个")
 	end
 end
 return TerrainGen

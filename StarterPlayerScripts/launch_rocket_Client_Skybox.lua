@@ -18,6 +18,11 @@
 -- ============================================================
 
 local M = require(script.Parent.launch_rocket_Client_UI)
+local DEBUG_SKYBOX = false
+local rawWarn = warn
+local function slog(...)
+	if DEBUG_SKYBOX then rawWarn(...) end
+end
 
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
@@ -273,7 +278,7 @@ local function preloadImages(images)
 			end
 		end)
 		if not ok then
-			warn("[Skybox] 贴图预加载抛错: " .. tostring(err))
+			slog("[Skybox] 贴图预加载抛错: " .. tostring(err))
 		end
 	end)
 	return true
@@ -450,9 +455,9 @@ local function ensureBox(fromTex, toTex, alphaA, alphaB, flipA, flipB, doPreload
 	local first = anchorPos()
 	if first then
 		setBoxPos(box, first)
-		warn("[Skybox] 建盒定位: 锚点=" .. tostring(first) .. "（相机=" .. tostring(workspace.CurrentCamera ~= nil) .. "）")
+		slog("[Skybox] 建盒定位: 锚点=" .. tostring(first) .. "（相机=" .. tostring(workspace.CurrentCamera ~= nil) .. "）")
 	else
-		warn("[Skybox] 建盒定位失败: 相机与玩家角色均不可用，盒子将等 RenderStepped 首个可用帧定位")
+		slog("[Skybox] 建盒定位失败: 相机与玩家角色均不可用，盒子将等 RenderStepped 首个可用帧定位")
 	end
 	renderConn = RunService.RenderStepped:Connect(function()
 		local pos = anchorPos()
@@ -583,7 +588,7 @@ local function fadeSky(fromTex, toTex, toIsDefault, debugName, fadeFrom, fadeTo)
 		-- 立即按当前最新高度推进一次（若已超过完成高度 fadeTo 则直接完成）
 		applyFadeByHeight(lastReportedH)
 	end
-	if debugName then warn("[Skybox] 渐变开始: " .. debugName) end
+	if debugName then slog("[Skybox] 渐变开始: " .. debugName) end
 end
 
 -- 回到默认天空（瞬切立即显示默认天空，不依赖高度推进；瞬切完成盒子常驻呈现默认天空，不写 Lighting、不销毁；
@@ -607,7 +612,7 @@ end
 local function switchTo(container, objName, fadeFrom, fadeTo)
 	local toTex = readTextures(container)
 	if not toTex then
-		warn("[Skybox] 素材六面不齐，无法切换: " .. tostring(objName) .. "（检查 workspace.z." .. tostring(objName) .. " 内 Sky 实例六面贴图或 6 个 Decal/Texture 子级）")
+		slog("[Skybox] 素材六面不齐，无法切换: " .. tostring(objName) .. "（检查 workspace.z." .. tostring(objName) .. " 内 Sky 实例六面贴图或 6 个 Decal/Texture 子级）")
 		return false
 	end
 	currentObj = objName
@@ -642,7 +647,7 @@ local function startAutoSwitch()
 			for _, c in ipairs(z:GetChildren()) do
 				names[#names + 1] = c.Name
 			end
-			warn("[Skybox TEST] workspace.z 素材清单: " .. table.concat(names, ", "))
+			slog("[Skybox TEST] workspace.z 素材清单: " .. table.concat(names, ", "))
 			-- 启动循环前一次性预加载全部素材六面贴图（PreloadAsync 阻塞等待下载完成）：
 			-- 保证每一段开始贴图已在本地缓存，第一轮就不慢
 			for _, objName in ipairs(TEST_ORDER) do
@@ -655,17 +660,17 @@ local function startAutoSwitch()
 						for _, f in ipairs(SKY_FACES) do
 							table.insert(ids, f .. "=" .. tostring(tex[f]))
 						end
-						warn("[Skybox TEST] 素材 " .. objName .. " 贴图: " .. table.concat(ids, " "))
+						slog("[Skybox TEST] 素材 " .. objName .. " 贴图: " .. table.concat(ids, " "))
 						preloadTextures(tex)
 					else
-						warn("[Skybox TEST] 素材 " .. objName .. " 六面读取失败")
+						slog("[Skybox TEST] 素材 " .. objName .. " 六面读取失败")
 					end
 				else
-					warn("[Skybox TEST] 素材容器不存在: " .. objName)
+					slog("[Skybox TEST] 素材容器不存在: " .. objName)
 				end
 			end
 		else
-			warn("[Skybox TEST] 等待 10 秒后 workspace.z 素材仍不可用，跳过预加载")
+			slog("[Skybox TEST] 等待 10 秒后 workspace.z 素材仍不可用，跳过预加载")
 		end
 		while true do
 			-- 素材按顺序演示：与正式飞天同原理（复用六面常驻盒渐变链路），TEST 无真实高度输入，
@@ -679,7 +684,7 @@ local function startAutoSwitch()
 				if container then
 					switchTo(container, objName, 0, TEST_INTERVAL)   -- 非瞬切：渐变区间 0→TEST_INTERVAL（虚拟高度=经过时间）
 				else
-					warn("[Skybox TEST] 素材不存在: " .. objName)
+					slog("[Skybox TEST] 素材不存在: " .. objName)
 				end
 				-- 时间驱动推进：虚拟高度 = 经过时间（秒），0→TEST_INTERVAL 走完一段渐变（时长即 TEST_INTERVAL）
 				local startTime = os.clock()
@@ -917,7 +922,7 @@ M.NotifyEvent.OnClientEvent:Connect(function(data)
 		-- 渐变切换已触发（高度区间内按比例渐显）
 	else
 		if warnCount < 5 then
-			warn("[RocketIncremental] Skybox 素材未就绪: " .. tostring(stage.obj) .. "（需 6 面贴图 Up/Down/Left/Right/Back/Front）")
+			slog("[RocketIncremental] Skybox 素材未就绪: " .. tostring(stage.obj) .. "（需 6 面贴图 Up/Down/Left/Right/Back/Front）")
 			warnCount = warnCount + 1
 		end
 	end
@@ -934,7 +939,7 @@ local function bindRocketFollow()
 		if not RocketVisualEvent then task.wait(0.5) end
 	end
 	if not RocketVisualEvent then
-		warn("[Skybox] 10s 内未找到 RocketVisualEvent：盒子保持相机锚点跟随")
+		slog("[Skybox] 10s 内未找到 RocketVisualEvent：盒子保持相机锚点跟随")
 		return
 	end
 	RocketVisualEvent.OnClientEvent:Connect(function(data)

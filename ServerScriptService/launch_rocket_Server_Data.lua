@@ -18,6 +18,7 @@
 local M = {}
 
 local Config = require(script.Parent.launch_rocket_Config)
+local Analytics = require(script.Parent.launch_rocket_Server_Analytics)
 
 -- 服务端通知里的金币：普通单位，保留2位小数
 local function moneyStr(v)
@@ -391,6 +392,7 @@ local function buyRocketType(player, typeId)
 	profile.money -= price
 	profile.ownedRockets = profile.ownedRockets or {}
 	profile.ownedRockets[typeId] = true
+	Analytics.logCoinsSpent(player, price, profile.money, "Model-" .. tostring(typeName))
 	-- 买过之后把这个型号背景机库的购买提示直接移除，避免还显示交互按钮
 	for _, m in ipairs(workspace:GetDescendants()) do
 		if m:IsA("Model") and m:GetAttribute("RocketBackground") == true and tonumber(m:GetAttribute("RocketId")) == typeId then
@@ -467,6 +469,7 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 				up.fuel = nextId
 				profile.ownedFuels[nextId] = true
 				syncActiveUpgrades(profile, typeId)
+				Analytics.logCoinsSpent(player, price, profile.money, "Fuel-F" .. tostring(nextId))
 				NotifyEvent:FireClient(player, { type = "money", money = profile.money })
 				-- 燃料升级改变视觉尺寸，必须刷新场景重建发射台/机库
 				pcall(function() if M.rescalePadRocket then M.rescalePadRocket(player, profile) end end)
@@ -493,6 +496,7 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 				profile.money -= price
 				up.thrust = nextId
 				syncActiveUpgrades(profile, typeId)
+				Analytics.logCoinsSpent(player, price, profile.money, "Rocket-T" .. tostring(nextId))
 				NotifyEvent:FireClient(player, { type = "money", money = profile.money })
 				pcall(function() if M.rescalePadRocket then M.rescalePadRocket(player, profile) end end)
 				if M.refreshHallRockets then M.refreshHallRockets(player) end
@@ -533,6 +537,7 @@ BuyEvent.OnServerEvent:Connect(function(player, kind, id)
 			profile.level = 1
 			profile.exp = 0
 			profile.money = 0
+			Analytics.logRebirth(player, profile.rebirths)
 			NotifyEvent:FireClient(player, {
 				type = "rebirthed",
 				rebirths = profile.rebirths,

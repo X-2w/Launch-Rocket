@@ -1,3 +1,7 @@
+local DEBUG_FLIGHT = false
+local _rawPrint, _rawWarn = print, warn
+local function fprint(...) if DEBUG_FLIGHT then _rawPrint(...) end end
+local function fwarn(...) if DEBUG_FLIGHT then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_Server_Flight.lua  （Script）  [拆分自 launch_rocket_Core.lua]
 -- 功能模块：飞行（服务端权威）
@@ -19,14 +23,15 @@
 -- ==================== 模块导出表（跨模块共享总线，与 Server_Data 同源） ====================
 -- v36：诊断日志总开关（排查时改 true；平时关掉避免控制台刷屏）
 local DIAG_LOG = false
-local function dprint(...)
-	if DIAG_LOG then print(...) end
+local function dfprint(...)
+	if DIAG_LOG then fprint(...) end
 end
-local function dwarn(...)
-	if DIAG_LOG then warn(...) end
+local function dfwarn(...)
+	if DIAG_LOG then fwarn(...) end
 end
 local M = require(script.Parent.launch_rocket_Server_Data)   -- 拿到数据模块导出表（RemoteEvent / profiles / getProfile / ...）
 local Config = require(script.Parent.launch_rocket_Config)
+local Analytics = require(script.Parent.launch_rocket_Server_Analytics)
 local TerrainGen = require(game:GetService("ReplicatedStorage"):WaitForChild("launch_rocket_TerrainGen"))
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -42,12 +47,12 @@ local RunService = game:GetService("RunService")
 local function callScene(name, ...)
 	local fn = M[name]
 	if type(fn) ~= "function" then
-		dprint("[RocketFlight] 场景符号缺失，已跳过: " .. name)
+		dfprint("[RocketFlight] 场景符号缺失，已跳过: " .. name)
 		return false
 	end
 	local ok, err = pcall(fn, ...)
 	if not ok then
-		warn("[RocketFlight] 场景调用异常 " .. name .. ": " .. tostring(err))
+		fwarn("[RocketFlight] 场景调用异常 " .. name .. ": " .. tostring(err))
 	end
 	return ok
 end
@@ -211,7 +216,7 @@ local function engageRocketPhysics(rocket, char)
 	-- 后续推进帧由 Heartbeat 每帧设 AssemblyLinearVelocity 驱动目标速度（见推进循环物理驱动块）。
 	if not rocket then return end
 	if rocket:IsA("Workspace") or rocket == workspace then
-		warn("[RocketFlight] engage 拒绝：rocket 是 Workspace，不是一枚火箭")
+		fwarn("[RocketFlight] engage 拒绝：rocket 是 Workspace，不是一枚火箭")
 		return
 	end
 	if flightPhysicsStates[rocket] then return end   -- 幂等保护：历史曾每帧重复 engage 堆积 weld/velCon，多约束目标互相抵消致下坠
@@ -221,7 +226,7 @@ local function engageRocketPhysics(rocket, char)
 	local liftOk, liftErr = pcall(function()
 		rocket:PivotTo(rocket:GetPivot() * CFrame.new(0, 2, 0))
 	end)
-	dprint(string.format("[RocketDiag][engage] lift ok=%s err=%s posY=%.2f", tostring(liftOk), tostring(liftErr), rocket:GetPivot().Position.Y))
+	dfprint(string.format("[RocketDiag][engage] lift ok=%s err=%s posY=%.2f", tostring(liftOk), tostring(liftErr), rocket:GetPivot().Position.Y))
 	local saved = {}
 	local welds = {}
 		-- v28.6: 结构自愈——确保主件为 CameraAnchor，防 PrimaryPart 被清/回落 FindFirstChildWhichIsA 取错件（油箱）
@@ -265,7 +270,7 @@ local function engageRocketPhysics(rocket, char)
 					welds[#welds + 1] = w
 				end)
 				if not wok then
-					warn(string.format("[RocketDiag][engage] weld fail %s -> %s", tostring(pp and pp.Name or "?"), tostring(d.Name)))
+					fwarn(string.format("[RocketDiag][engage] weld fail %s -> %s", tostring(pp and pp.Name or "?"), tostring(d.Name)))
 				end
 			end
 		end
@@ -313,7 +318,7 @@ local function engageRocketPhysics(rocket, char)
 	local wps = {}
 	for k, v in pairs(wp) do wps[#wps + 1] = k .. "=" .. v end
 	table.sort(wps)
-	dprint(string.format("[RocketDiag][engage] %s | PrimaryPart=%s | pp=%s | baseParts=%d | welds=%d | stages=%s | top=%s | weldP1=%s | fuel=%s | lift=2",
+	dfprint(string.format("[RocketDiag][engage] %s | PrimaryPart=%s | pp=%s | baseParts=%d | welds=%d | stages=%s | top=%s | weldP1=%s | fuel=%s | lift=2",
 		rocket:GetFullName(), tostring(rocket.PrimaryPart and rocket.PrimaryPart:GetFullName() or "nil"),
 		tostring(pp and pp:GetFullName() or "nil"), partCount, #welds, table.concat(ss, ","), table.concat(topSummary, ","), table.concat(wps, ","), fuelInfo))
 	flightPhysicsStates[rocket] = { saved = saved, welds = welds, velCon = nil }
@@ -950,7 +955,7 @@ local function cloudHit(f, player, cloudModel)
 		end
 	end
 	if DEBUG_HIT then
-		warn(string.format("[RocketIncremental][HIT] Touched 命中 %s stage=%d reduction=%.2f v=%.2f", cloudModel.Name, stageIdx, reduction, f.v))
+		fwarn(string.format("[RocketIncremental][HIT] Touched 命中 %s stage=%d reduction=%.2f v=%.2f", cloudModel.Name, stageIdx, reduction, f.v))
 	end
 	-- v5.4：reduction 单位 studs/s，换算成与 HUD speedMs 同口径的 m/s（studs/s→m/s ×(1000/scaleStudsPerKm)）后推送
 	M.NotifyEvent:FireClient(player, { type = "hit", soft = true, cloud = true, reduction = reduction, reductionMs = round2(reduction * 1000 / (Config.scaleStudsPerKm or 100)) })
@@ -1004,7 +1009,7 @@ local function applyAabbHit(player, f, inst, isSoft, applyShield, ignoreCd, hitP
 		end
 	end
 	if DEBUG_HIT then
-		warn(string.format("[RocketIncremental][HIT] AABB 命中 %s stage=%d reduction=%.2f v=%.2f rocketPos=(%.1f,%.1f,%.1f)", inst and inst.Name or "local", stageIdx, reduction, f.v, (f._dbgRocketPos and f._dbgRocketPos.X or 0), (f._dbgRocketPos and f._dbgRocketPos.Y or 0), (f._dbgRocketPos and f._dbgRocketPos.Z or 0)))
+		fwarn(string.format("[RocketIncremental][HIT] AABB 命中 %s stage=%d reduction=%.2f v=%.2f rocketPos=(%.1f,%.1f,%.1f)", inst and inst.Name or "local", stageIdx, reduction, f.v, (f._dbgRocketPos and f._dbgRocketPos.X or 0), (f._dbgRocketPos and f._dbgRocketPos.Y or 0), (f._dbgRocketPos and f._dbgRocketPos.Z or 0)))
 	end
 	-- v5.4：reduction 单位 studs/s，换算成与 HUD speedMs 同口径的 m/s（×1000/scaleStudsPerKm）后推送
 	M.NotifyEvent:FireClient(player, { type = "hit", soft = isSoft, hp = true, pos = f.lastHitPos, cloud = inst ~= nil and string.find(inst.Name, "Cloud", 1, true) ~= nil, reduction = reduction, reductionMs = round2(reduction * 1000 / (Config.scaleStudsPerKm or 100)) })
@@ -1097,7 +1102,7 @@ local function applyFueltankHit(player, f, ob, ignoreCd)
 	-- vFueltank3：命中后隐藏 + 延迟重生（不再 Destroy 一次性消耗），重生后重新参与检测
 	if inst and ob then
 		ob.active = false
-		dprint("[Fueltank] HIT hide " .. tostring(ob.name))
+		dfprint("[Fueltank] HIT hide " .. tostring(ob.name))
 		-- vFueltank4：记录每个零件**原始透明度**再置 1。旧实现重生时一律写 0，
 		-- 会把 Hitbox（原本 Transparency=1）刷成可见方块，看着像"刷新坏了"
 		local hidden = {}
@@ -1119,7 +1124,7 @@ local function applyFueltankHit(player, f, ob, ignoreCd)
 		task.delay(respawn, function()
 			if not ob.inst or not ob.inst.Parent then return end
 			ob.active = true
-			dprint("[Fueltank] RESPAWN " .. tostring(ob.name))
+			dfprint("[Fueltank] RESPAWN " .. tostring(ob.name))
 			for _, h in ipairs(hidden) do
 				pcall(function() if h.obj and h.obj.Parent then h.obj.Transparency = h.t end end)
 			end
@@ -1166,7 +1171,7 @@ local function applySoftHit(player, f, ob)
 		end
 	end
 	if DEBUG_HIT then
-		warn(string.format("[RocketIncremental][HIT] soft 命中 %s reduction=%.2f v=%.2f", inst.Name, reduction, f.v))
+		fwarn(string.format("[RocketIncremental][HIT] soft 命中 %s reduction=%.2f v=%.2f", inst.Name, reduction, f.v))
 	end
 	-- 镜头颠簸反馈（客户端 CameraShake 承接，横向为主、弱于起飞、可叠加刷新）+ 云朵护体
 	-- vFix：软碰撞（撞云）也要推送扣速数值——客户端 UI 的 turbulence 分支读取 reductionMs 显示减速量
@@ -1546,7 +1551,7 @@ detachCurrentStage = function(f, player)
 					-- 2026-11-30（用户拍板）：分离只加燃料时间，不抢速度、不改相位、不触发外扩
 					f.fuelTime = f.t + newRemain
 					if f.quadP then f.quadP.T = f.fuelTime end
-					dprint(string.format("[SEP] idx=%d t=%.2f v=%.3f vMax=%.3f quad=%s remainBefore=%.2f totalBudget=%.2f burned=%.2f left=%.2f newRemain=%.2f fuelTime=%.2f", idx, f.t, f.v or 0, f.vMax or 0, tostring(f.quad), remainBefore, totalBudget, burned, left, newRemain, f.fuelTime))
+					dfprint(string.format("[SEP] idx=%d t=%.2f v=%.3f vMax=%.3f quad=%s remainBefore=%.2f totalBudget=%.2f burned=%.2f left=%.2f newRemain=%.2f fuelTime=%.2f", idx, f.t, f.v or 0, f.vMax or 0, tostring(f.quad), remainBefore, totalBudget, burned, left, newRemain, f.fuelTime))
 					-- 但“有新燃料”必须能烧：燃料烧完进入减速/下坠后分离，要恢复燃烧段（不补速度到临界）
 					f.phase = "accel"
 					f.zeroForced = false
@@ -1568,7 +1573,7 @@ detachCurrentStage = function(f, player)
 	f._boxSize = nil
 	f._rShapeKind = nil
 	f._rocketBoxes = nil
-	dprint(string.format("[RocketIncremental][SEP] 模块 %s 分离，当前模块切换为 %s", stageModel.Name, tostring(stages[idx + 1] and stages[idx + 1].Name or "无")))
+	dfprint(string.format("[RocketIncremental][SEP] 模块 %s 分离，当前模块切换为 %s", stageModel.Name, tostring(stages[idx + 1] and stages[idx + 1].Name or "无")))
 	if M.NotifyEvent and player then
 		pcall(function()
 			M.NotifyEvent:FireClient(player, { type = "stage_separate", stage = idx, nextStage = f.stageIdx })
@@ -1713,6 +1718,7 @@ local function endFlight(player, profile, finalHeight)
 		if totalCoin > 0 then profile.money += totalCoin end
 		-- v6.31：撞击障碍奖励同样结算时一次性入账
 		if obstacleCoin > 0 then profile.money += obstacleCoin end
+		Analytics.logCoinsEarned(player, (totalCoin or 0) + (obstacleCoin or 0), profile.money)
 		if diffExp > 0 then profile.exp += diffExp end
 		leveled = M.checkLevelUp(profile)
 		-- 2026-12-01（用户拍板）：只有手动重生，不再自动重生（达到等级后由玩家点重生）
@@ -1735,7 +1741,7 @@ local function endFlight(player, profile, finalHeight)
 	end)
 	end
 	if not ok then
-		warn("[RocketIncremental] endFlight 结算异常（已强制执行飞行收尾）: " .. tostring(err))
+		fwarn("[RocketIncremental] endFlight 结算异常（已强制执行飞行收尾）: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "服务端结算异常，已强制收尾: " .. tostring(err) })
 	end
 	-- 2026-11-29：先停推进（火箭保持未锚定，交给重力自由坠落 endFallSeconds 秒），结算立即广播；
@@ -1802,7 +1808,7 @@ local function endFlight(player, profile, finalHeight)
 		local line = string.format("[RUN] %s coeff=%.2f h=%.2f/%.0f hits=%d/%d (stage %s soft=%d hard=%d) tanks=%d vMax=%d vAvg=%d time=%.1f %s",
 			model, runF.runLaunchCoeff or 1, finalHeight, target, hits, expectedHits, stageStr,
 			runF.runSoftHits or 0, runF.runHardHits or 0, tanks, speedMax, speedAvg, secs, (okH and okHit) and "PASS" or "REVIEW")
-		dprint(line)
+		dfprint(line)
 		local entry = {
 			runId = tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999)),
 			at = os.time(),
@@ -1817,6 +1823,16 @@ local function endFlight(player, profile, finalHeight)
 		}
 		_G.__RunLog = _G.__RunLog or {}
 		table.insert(_G.__RunLog, entry)
+		Analytics.logFlightSettled(player, {
+			height = finalHeight,
+			stageReached = stageIdx,
+			tanks = runF.runTanks or 0,
+			hits = runF.runHits or 0,
+			model = model,
+		})
+		if (profile.totalFlights or 0) == 1 then
+			Analytics.logOnboardingStep(player, 4, "First Settlement")
+		end
 		-- 持久埋点：独立 DataStore，按玩家 key 追加，每局 runId 唯一；清档/重进不影响
 		-- 2026-12-01：埋点写库改成异步——DataStore 排队/502 时不能阻塞后面的收尾与传送，
 		-- 否则客户端已经回大厅，但服务端还卡在写埋点，角色一直隐藏、WalkSpeed=0。
@@ -1895,7 +1911,7 @@ local function endFlight(player, profile, finalHeight)
 						if r then
 							newHrp.CFrame = CFrame.new(r + Vector3.new(0, 2, 0))
 							newHrp.AssemblyLinearVelocity = Vector3.new()
-							warn("[RocketIncremental] 飞行结束兜底传送新角色: " .. tostring(player.Name) .. " -> " .. tostring(r))
+							fwarn("[RocketIncremental] 飞行结束兜底传送新角色: " .. tostring(player.Name) .. " -> " .. tostring(r))
 						end
 					end
 				end)
@@ -1905,7 +1921,7 @@ local function endFlight(player, profile, finalHeight)
 	-- v57（关键健壮性）：结算抛错也**必须**收尾。旧实现把 cleanupFlight 写在结算 pcall 内，
 	-- 结算一抛错就直接跳过归位 → 火箭悬停高空 / 玩家回不来 / 只能等死亡兜底。
 	if not ok then
-		warn("[RocketIncremental] 结算异常（已跳过，收尾仍执行）: " .. tostring(err))
+		fwarn("[RocketIncremental] 结算异常（已跳过，收尾仍执行）: " .. tostring(err))
 		pcall(function() M.NotifyEvent:FireClient(player, { type = "log", msg = "结算异常: " .. tostring(err) }) end)
 	end
 	if profile.flying ~= nil then   -- 结算抛错导致 flying 未被清 → 补做收尾（幂等）
@@ -2044,8 +2060,8 @@ local function prepareTestTerrain()
 		dist[#dist + 1] = string.format("%d-%d:%d", (i - 1) * 10, i * 10, bins[i] or 0)
 		tdist[#tdist + 1] = string.format("%d-%d:%d", (i - 1) * 10, i * 10, tankBins[i] or 0)
 	end
-	print("[T-DIST] obstacles " .. table.concat(dist, " "))
-	print("[T-DIST] tanks     " .. table.concat(tdist, " "))
+	fprint("[T-DIST] obstacles " .. table.concat(dist, " "))
+	fprint("[T-DIST] tanks     " .. table.concat(tdist, " "))
 	return obs, tanks, maxKm, seed
 end
 
@@ -2054,13 +2070,13 @@ local function startFlight(player, launchCoeff)
 	local profile = M.getProfile(player)
 	if profile.flying then
 		-- v3 修复：重复起飞请求带日志拒绝（玩家控制台可见，避免静默忽略后客户端卡在 flying）
-		dprint("[RocketIncremental] 上一次飞行未结束，已拒绝新发射：" .. tostring(player.Name))
+		dfprint("[RocketIncremental] 上一次飞行未结束，已拒绝新发射：" .. tostring(player.Name))
 		-- 重复请求静默拒绝（客户端通常已处于飞行态，不再刷屏）
 		return
 	end
 	-- v3 复查：未登机（无 boardedRocket）时拒绝发射，防止伪造 LaunchEvent 触发空飞结算
 	if not profile.boardedRocket then
-		warn("[RocketIncremental] 未登机发射被拒：" .. tostring(player.Name))
+		fwarn("[RocketIncremental] 未登机发射被拒：" .. tostring(player.Name))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "Not boarded; launch rejected." })
 		return
 	end
@@ -2070,7 +2086,7 @@ local function startFlight(player, launchCoeff)
 	do
 		local br = profile.boardedRocket
 		if not br:IsA("Model") or br:IsA("Workspace") or br == workspace then
-			warn("[RocketFlight] 登机对象非法，拒绝发射并重置：" .. tostring(br:GetFullName()))
+			fwarn("[RocketFlight] 登机对象非法，拒绝发射并重置：" .. tostring(br:GetFullName()))
 			M.NotifyEvent:FireClient(player, { type = "log", msg = "Boarding target invalid; please board again." })
 			profile.boardedRocket = nil
 			return
@@ -2082,11 +2098,17 @@ local function startFlight(player, launchCoeff)
 		return
 	end
 	if _test then M.__testPreparing = true end
+	local flightsBefore = profile.totalFlights or 0
+	if flightsBefore == 0 then
+		Analytics.logOnboardingStep(player, 3, "First Launch")
+	elseif flightsBefore == 1 then
+		Analytics.logOnboardingStep(player, 5, "Second Launch")
+	end
 	local _testObsTotal, _testTankTotal, _testMaxKm, _testSeed = 0, 0, 0, 0
 	if _test then
 		_testObsTotal, _testTankTotal, _testMaxKm, _testSeed = prepareTestTerrain()
 		if M.primeObstacleCache then M.primeObstacleCache() end
-		print(string.format("[T] PREP speed=%d density=%.2f tankDensity=%.2f height=%.0fkm obs=%d tanks=%d seed=%d",
+		fprint(string.format("[T] PREP speed=%d density=%.2f tankDensity=%.2f height=%.0fkm obs=%d tanks=%d seed=%d",
 			Config.testRun.speedStuds or 100, Config.testRun.densityPerKm or 2, Config.testRun.tankDensityPerKm or 0,
 			Config.testRun.heightKm or 100, _testObsTotal, _testTankTotal, _testSeed))
 	end
@@ -2261,7 +2283,7 @@ local function startFlight(player, launchCoeff)
 			local pv0 = curRocket.PrimaryPart or curRocket:FindFirstChildWhichIsA("BasePart", true)
 			if pv0 then
 				local ok, err = pcall(function() pv0:SetNetworkOwner(player) end)
-				if not ok then warn("[Flight] 客户端权威：SetNetworkOwner 失败: " .. tostring(err)) end
+				if not ok then fwarn("[Flight] 客户端权威：SetNetworkOwner 失败: " .. tostring(err)) end
 			end
 			fv._clientOwnerPart = pv0
 		end
@@ -2402,13 +2424,13 @@ RunService.Heartbeat:Connect(function(dt)
 							f.phase = "decel"
 							f.vFuelEnd = f.v
 							f._switchT = f.t
-							dprint(string.format("[DECEL] t=%.2f v=%.3f vMax=%.3f quad=true tauL=%.2f tauHd=%.2f", f.t, f.v or 0, f.vMax or 0, (f.quadP and f.quadP.tauL) or -1, (f.quadP and f.quadP.tauHd) or -1))
+							dfprint(string.format("[DECEL] t=%.2f v=%.3f vMax=%.3f quad=true tauL=%.2f tauHd=%.2f", f.t, f.v or 0, f.vMax or 0, (f.quadP and f.quadP.tauL) or -1, (f.quadP and f.quadP.tauHd) or -1))
 						end
 					elseif f.t >= f.fuelTime then
 						f.phase = "decel"
 						f.vFuelEnd = f.v
 						f._switchT = f.t
-						dprint(string.format("[DECEL] t=%.2f v=%.3f vMax=%.3f quad=false", f.t, f.v or 0, f.vMax or 0))
+						dfprint(string.format("[DECEL] t=%.2f v=%.3f vMax=%.3f quad=false", f.t, f.v or 0, f.vMax or 0))
 					end
 				else
 					local aKm = accelFromV(f, f.v)
@@ -2435,9 +2457,9 @@ RunService.Heartbeat:Connect(function(dt)
 				end
 				if f._seg ~= segNow then
 					if f._seg then
-						dwarn("[RocketIncremental][SEG] 离开" .. f._seg .. " t=" .. string.format("%.2f", f.t) .. "s v=" .. string.format("%.3f", f.v) .. "km/s")
+						dfwarn("[RocketIncremental][SEG] 离开" .. f._seg .. " t=" .. string.format("%.2f", f.t) .. "s v=" .. string.format("%.3f", f.v) .. "km/s")
 					end
-					dwarn("[RocketIncremental][SEG] 进入" .. segNow .. " t=" .. string.format("%.2f", f.t) .. "s v=" .. string.format("%.3f", f.v) .. "km/s")
+					dfwarn("[RocketIncremental][SEG] 进入" .. segNow .. " t=" .. string.format("%.2f", f.t) .. "s v=" .. string.format("%.3f", f.v) .. "km/s")
 					f._seg = segNow
 				end
 				-- 2026-12-01：三档速度工具（FullCharge/HalfCharge/滑行）已废弃，飞行全程按曲线积分
@@ -2605,7 +2627,7 @@ RunService.Heartbeat:Connect(function(dt)
 					f._clientOwnerPart = pvDrive
 				end
 				if not pvDrive then
-					warn("[RocketDiag][drive] NO pvDrive! rocket=" .. tostring(rocket:GetFullName()))
+					fwarn("[RocketDiag][drive] NO pvDrive! rocket=" .. tostring(rocket:GetFullName()))
 				end
 				if pvDrive then
 					-- [RocketDiag] 临时诊断：前 30 帧打印驱动主件/装配体部件数/位置（定位"仅引擎起飞"）
@@ -2619,7 +2641,7 @@ RunService.Heartbeat:Connect(function(dt)
 							for _, bd in ipairs(rocket:GetDescendants()) do
 								if bd:IsA("BasePart") then driven = driven + 1 end
 							end
-							dprint(string.format("[RocketDiag][drive] %d | pv=%s | conn=%d | driven=%d | posY=%.2f", diagSt.diagFrames, pvDrive:GetFullName(), conn, driven, pvDrive.Position.Y))
+							dfprint(string.format("[RocketDiag][drive] %d | pv=%s | conn=%d | driven=%d | posY=%.2f", diagSt.diagFrames, pvDrive:GetFullName(), conn, driven, pvDrive.Position.Y))
 						end
 					end
 
@@ -2701,7 +2723,7 @@ RunService.Heartbeat:Connect(function(dt)
 					do
 						local diagStW = flightPhysicsStates[rocket]
 						if diagStW and diagStW.diagFrames and diagStW.diagFrames <= 10 then
-							dprint(string.format("[RocketDiag][want] %d | wantY=%.2f wantX=%.2f wantZ=%.2f v=%.3f phase=%s zero=%s", diagStW.diagFrames, wantV.Y, wantV.X, wantV.Z, f.v or 0, tostring(f.phase), tostring(f.zeroForced)))
+							dfprint(string.format("[RocketDiag][want] %d | wantY=%.2f wantX=%.2f wantZ=%.2f v=%.3f phase=%s zero=%s", diagStW.diagFrames, wantV.Y, wantV.X, wantV.Z, f.v or 0, tostring(f.phase), tostring(f.zeroForced)))
 						end
 					end
 					-- v28.4：整体同速驱动——不再只驱动主件：遍历父级火箭全部件设同一目标速度，
@@ -2950,7 +2972,7 @@ RunService.Heartbeat:Connect(function(dt)
 												else
 													f.testHits = (f.testHits or 0) + 1
 													if Config.testRun.logHits then
-														print(string.format("[T-HIT] h=%.1fkm angle=%.0f", f.height, math.deg(f.angle or 0) % 360))
+														fprint(string.format("[T-HIT] h=%.1fkm angle=%.0f", f.height, math.deg(f.angle or 0) % 360))
 													end
 													-- 只有障碍播撞击音；吃罐不播撞击音，也不走减速表现
 													M.NotifyEvent:FireClient(player, { type = "hit", soft = true, reduction = 0, reductionMs = 0 })
@@ -3040,7 +3062,7 @@ RunService.Heartbeat:Connect(function(dt)
 					local tankTotal = f.testTankTotal or 0
 					local tankGot = f.testTankCollected or 0
 					local pickup = tankTotal > 0 and (tankGot / tankTotal * 100) or 0
-					print(string.format("[T] speed=%d density=%.2f actualDensity=%.2f height=%.0fkm obstacles=%d hits=%d passed=%d encounters=%d rate=%.2f%% tanks=%d/%d pickup=%.1f%% seed=%d",
+					fprint(string.format("[T] speed=%d density=%.2f actualDensity=%.2f height=%.0fkm obstacles=%d hits=%d passed=%d encounters=%d rate=%.2f%% tanks=%d/%d pickup=%.1f%% seed=%d",
 						f.testSpeed or 0, f.testDensity or 0, actualDensity, f.testHeightEnd or 0, obsTotal, hits, passed, encounters, rate, tankGot, tankTotal, pickup, f.testSeed or 0))
 					M.NotifyEvent:FireClient(player, { type = "log", msg = string.format("测试结束：%d/%d = %.1f%%，罐 %d/%d", hits, encounters, rate, tankGot, tankTotal) })
 					endFlight(player, profile, f.height)
@@ -3129,7 +3151,7 @@ RunService.Heartbeat:Connect(function(dt)
 				if not f._worldLimitFired and curKm >= limitKm and Config.worldLimitTransferEnabled then
 					f._worldLimitFired = true
 					local targetScene = Config.nextWorldScene
-					print(string.format("[WorldPortal] 到达世界高度上限 %.1fkm（当前 %.1fkm）→ 结束飞行并传送到 %s", limitKm, curKm, tostring(targetScene)))
+					fprint(string.format("[WorldPortal] 到达世界高度上限 %.1fkm（当前 %.1fkm）→ 结束飞行并传送到 %s", limitKm, curKm, tostring(targetScene)))
 					task.delay(0.05, function()
 						pcall(function() endFlight(player, profile, f.height) end)
 						task.wait(0.9)
@@ -3137,13 +3159,13 @@ RunService.Heartbeat:Connect(function(dt)
 							if M.teleportPlayerToWorld then
 								local okT, errT = M.teleportPlayerToWorld(player, targetScene)
 								if not okT then
-									warn("[WorldPortal] 传送失败: " .. tostring(errT))
+									fwarn("[WorldPortal] 传送失败: " .. tostring(errT))
 									if M.NotifyEvent then
 										M.NotifyEvent:FireClient(player, { type = "log", msg = tostring(errT) })
 									end
 								end
 							else
-								warn("[WorldPortal] M.teleportPlayerToWorld 未注册（WorldPortal 未装配）")
+								fwarn("[WorldPortal] M.teleportPlayerToWorld 未注册（WorldPortal 未装配）")
 							end
 						end)
 					end)
@@ -3218,7 +3240,7 @@ RunService.Heartbeat:Connect(function(dt)
 			end
 			end)
 			if not ok then
-				warn("[RocketIncremental] 飞行推进帧异常（已跳过该帧）: " .. tostring(err))
+				fwarn("[RocketIncremental] 飞行推进帧异常（已跳过该帧）: " .. tostring(err))
 				M.NotifyEvent:FireClient(player, { type = "log", msg = "飞行推进异常（已跳过该帧）: " .. tostring(err) })
 			end
 		end
@@ -3249,7 +3271,7 @@ M.LaunchEvent.OnServerEvent:Connect(function(player, launchCoeff)
 		startFlight(player, c)
 	end)
 	if not ok then
-		warn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
+		fwarn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "[服务端错误] " .. tostring(err) })
 	end
 end)
@@ -3262,7 +3284,7 @@ M.StopEvent.OnServerEvent:Connect(function(player)
 		endFlight(player, profile, f.height)
 	end)
 	if not ok then
-		warn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
+		fwarn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "[服务端错误] " .. tostring(err) })
 	end
 end)
@@ -3291,7 +3313,7 @@ M.DeboardEvent.OnServerEvent:Connect(function(player)
 		pcall(function() if M.refreshPlayerInfo then M.refreshPlayerInfo() end end)
 	end)
 	if not ok then
-		warn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
+		fwarn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "[服务端错误] " .. tostring(err) })
 	end
 end)
@@ -3342,7 +3364,7 @@ M.MoveEvent.OnServerEvent:Connect(function(player, dir, pressed)
 		end
 	end)
 	if not ok then
-		warn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
+		fwarn("[RocketIncremental] [Server] 事件处理异常: " .. tostring(err))
 		M.NotifyEvent:FireClient(player, { type = "log", msg = "[服务端错误] " .. tostring(err) })
 	end
 end)

@@ -1,3 +1,7 @@
+local DEBUG_PORTAL = false
+local _rawPrint, _rawWarn = print, warn
+local function pprint(...) if DEBUG_PORTAL then _rawPrint(...) end end
+local function pwarn(...) if DEBUG_PORTAL then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_WorldPortal.lua  (ModuleScript)
 -- 世界传送：
@@ -69,7 +73,7 @@ end
 function M.teleportPlayerToWorld(player, sceneName)
 	if not player or not player.Parent then return false, "玩家不存在" end
 	local name = sceneName or currentTargetScene()
-	print(string.format("[WorldPortal] teleportPlayerToWorld 调用：player=%s scene=%s placeId=%s PlaceId=%s IsStudio=%s",
+	pprint(string.format("[WorldPortal] teleportPlayerToWorld 调用：player=%s scene=%s placeId=%s PlaceId=%s IsStudio=%s",
 		tostring(player.Name), tostring(name), tostring(Config.nextWorldPlaceId), tostring(game.PlaceId), tostring(RunService:IsStudio())))
 	-- 优先跨 Place 传送（第二世界是独立的 Roblox Place）
 	local placeId = tonumber(Config.nextWorldPlaceId)
@@ -174,13 +178,13 @@ end
 local function ensureButton()
 	local tp = workspace:FindFirstChild("Teleport", true)
 	if not tp then
-		warn("[WorldPortal] 未找到 workspace.Teleport")
+		pwarn("[WorldPortal] 未找到 workspace.Teleport")
 		return
 	end
 	-- 按钮可能挂在模型内某个零件下（如 Teleport.Part.Space Station），递归找
 	local prompt = tp:FindFirstChild(PROMPT_NAME, true)
 	if not prompt or not prompt:IsA("ProximityPrompt") then
-		warn("[WorldPortal] 未找到按钮 workspace.Teleport[\"" .. PROMPT_NAME .. "\"]（ProximityPrompt）")
+		pwarn("[WorldPortal] 未找到按钮 workspace.Teleport[\"" .. PROMPT_NAME .. "\"]（ProximityPrompt）")
 		return
 	end
 	if prompt:GetAttribute("WorldPortalBound") then return end
@@ -197,24 +201,31 @@ local function ensureButton()
 		end
 		if best then
 			prompt.Parent = best
-			print("[WorldPortal] 按钮已挂载到零件 " .. best:GetFullName())
+			pprint("[WorldPortal] 按钮已挂载到零件 " .. best:GetFullName())
 		else
-			warn("[WorldPortal] Teleport 模型里没有 BasePart，按钮无法显示")
+			pwarn("[WorldPortal] Teleport 模型里没有 BasePart，按钮无法显示")
 		end
 	end
 	prompt.Triggered:Connect(function(player)
-		print("[WorldPortal] 玩家 " .. tostring(player and player.Name) .. " 按下了传送按钮，目标：" .. tostring(currentTargetScene()))
+		local w = Config.worlds and Config.worlds[Config.currentWorld or 1]
+		if w and w.portalEnabled == false then
+			if M.NotifyEvent then
+				M.NotifyEvent:FireClient(player, { type = "log", msg = "Space Station is not available in this demo." })
+			end
+			return
+		end
+		pprint("[WorldPortal] 玩家 " .. tostring(player and player.Name) .. " 按下了传送按钮，目标：" .. tostring(currentTargetScene()))
 		local okT, errT = M.teleportPlayerToWorld(player, currentTargetScene())
 		if okT then
-			print("[WorldPortal] 已发起传送（PlaceId=" .. tostring(Config.nextWorldPlaceId) .. "）")
+			pprint("[WorldPortal] 已发起传送（PlaceId=" .. tostring(Config.nextWorldPlaceId) .. "）")
 		else
-			warn("[WorldPortal] 传送未执行: " .. tostring(errT))
+			pwarn("[WorldPortal] 传送未执行: " .. tostring(errT))
 			if M.NotifyEvent then
 				M.NotifyEvent:FireClient(player, { type = "log", msg = tostring(errT) })
 			end
 		end
 	end)
-	print("[WorldPortal] 已绑定按钮 Teleport[" .. PROMPT_NAME .. "]，目标：" .. currentTargetScene())
+	pprint("[WorldPortal] 已绑定按钮 Teleport[" .. PROMPT_NAME .. "]，目标：" .. currentTargetScene())
 end
 
 task.defer(function()

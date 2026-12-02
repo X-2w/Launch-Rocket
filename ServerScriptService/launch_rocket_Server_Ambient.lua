@@ -1,3 +1,7 @@
+local DEBUG_AMBIENT = false
+local _rawPrint, _rawWarn = print, warn
+local function aprint(...) if DEBUG_AMBIENT then _rawPrint(...) end end
+local function awarn(...) if DEBUG_AMBIENT then _rawWarn(...) end end
 -- ============================================================
 -- launch_rocket_Server_Ambient.lua  （ModuleScript）  [无玩家区域自动发射 · 多机器人]
 -- 放置：ServerScriptService（与 Config / Server_Data / Server_Scene / Server_Flight 同目录）
@@ -63,7 +67,7 @@ local AmbientCfg = {
 
 local function log(fmt, ...)
 	if AmbientCfg.logEnabled then
-		print(string.format("[RocketAmbient] " .. fmt, ...))
+		aprint(string.format("[RocketAmbient] " .. fmt, ...))
 	end
 end
 
@@ -701,7 +705,7 @@ local function runOneCycle(w)
 	info.busy = false
 	w.pad = nil
 	if not ok then
-		warn("[RocketAmbient] 机器人本轮异常（已归位）：" .. tostring(err))
+		awarn("[RocketAmbient] 机器人本轮异常（已归位）：" .. tostring(err))
 	end
 	return ok
 end
@@ -782,7 +786,7 @@ task.spawn(function()
 			end
 		end)
 		if not ok then
-			warn("[RocketAmbient] 调度异常：" .. tostring(err))
+			awarn("[RocketAmbient] 调度异常：" .. tostring(err))
 		end
 		task.wait(AmbientCfg.resyncInterval)
 	end
@@ -805,5 +809,5 @@ M.Ambient = {
 	desiredBotCount = desiredBotCount,
 }
 
-print("[RocketIncremental] 无玩家区域自动发射已装配（多机器人版）：Ambient")
+aprint("[RocketIncremental] 无玩家区域自动发射已装配（多机器人版）：Ambient")
 return M
